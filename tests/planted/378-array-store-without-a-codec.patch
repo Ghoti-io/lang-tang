@@ -1,0 +1,15 @@
+# 378 the array storage type names no codec
+# defect: an array's elements are decoded by another engine's codec and freed
+# caught by: testCustom_collector, the shared-heap test (testCustom_collector)
+#
+--- a/src/vm/value.c
++++ b/src/vm/value.c
+@@ -104,7 +104,7 @@
+ const GRHEAP_Type gltang_type_float = GRHEAP_TYPE_INIT_CODEC("lang-tang float", sizeof(GLTANG_FloatObject), NULL, NULL, NULL, NULL, NULL, &gltang_codec);
+ const GRHEAP_Type gltang_type_string = GRHEAP_TYPE_INIT_CODEC("lang-tang string", sizeof(GLTANG_StringBlock), NULL, NULL, NULL, NULL, NULL, &gltang_codec);
+ const GRHEAP_Type gltang_type_array = GRHEAP_TYPE_INIT_CODEC("lang-tang array", sizeof(GLTANG_ArrayObject), array_trace, NULL, NULL, NULL, NULL, &gltang_codec);
+-const GRHEAP_Type gltang_type_array_store = GRHEAP_TYPE_INIT_CODEC("lang-tang array storage", sizeof(GLTANG_ArrayStore), array_store_trace, NULL, NULL, NULL, NULL, &gltang_codec);
++const GRHEAP_Type gltang_type_array_store = GRHEAP_TYPE_INIT_CODEC("lang-tang array storage", sizeof(GLTANG_ArrayStore), array_store_trace, NULL, NULL, NULL, NULL, NULL); /* planted */
+ const GRHEAP_Type gltang_type_map = GRHEAP_TYPE_INIT_CODEC("lang-tang map", sizeof(GLTANG_MapObject), map_trace, NULL, NULL, NULL, NULL, &gltang_codec);
+ const GRHEAP_Type gltang_type_map_store = GRHEAP_TYPE_INIT_CODEC("lang-tang map storage", sizeof(GLTANG_MapStore), map_store_trace, NULL, NULL, NULL, NULL, &gltang_codec);
+ const GRHEAP_Type gltang_type_error = GRHEAP_TYPE_INIT_CODEC("lang-tang error", sizeof(GLTANG_ErrorObject), NULL, NULL, NULL, NULL, NULL, &gltang_codec);

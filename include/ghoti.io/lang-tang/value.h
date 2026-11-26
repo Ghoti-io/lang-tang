@@ -135,18 +135,22 @@ typedef struct GLTANG_HostValue {
 /**
  * @brief Describes this engine's value encoding to the collector.
  *
- * A heap is created by the host before the engine attaches (AD-20), so the
- * host has to tell the heap how to read a word. Pass the same codec to
- * ::grheap_options_set_value_codec, or call ::gltang_heap_options_configure.
- * A heap left on the identity codec still works, because a pointer is its own
- * word, but it counts every integer and boolean as an invalid pointer.
+ * Every heap type of this engine, its execution's root source and its engine
+ * descriptor name the codec themselves, so their words, those in guest frames
+ * included, are read this way whatever the heap's own codec is, and other
+ * engines may share the heap. A host does not have to give the heap a codec for
+ * this engine.
  *
  * @param out_codec Receives the codec. NULL is ignored.
  */
 GLTANG_API void gltang_value_codec(GRHEAP_ValueCodec * out_codec);
 
 /**
- * @brief Sets the heap options an engine needs: its value codec.
+ * @brief Makes this engine's value codec the heap's own.
+ *
+ * Optional. The heap's own codec decodes only a slot whose type, root source
+ * and engine name none, so this matters to a host that registers root slots of
+ * its own holding this engine's words and names no codec for them.
  *
  * @param options The heap options, from ::grheap_options_create.
  * @return ::GLTANG_OK, or ::GLTANG_ERR_INVALID for NULL.

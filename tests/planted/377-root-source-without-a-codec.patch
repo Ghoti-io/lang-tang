@@ -1,0 +1,15 @@
+# 377 the execution's root source names no codec
+# defect: the heap's own codec decodes the variables, and what they hold is freed under it
+# caught by: testCustom_collector, the shared-heap test (testCustom_collector)
+#
+--- a/src/vm/execution.c
++++ b/src/vm/execution.c
+@@ -461,7 +461,7 @@
+   }
+ }
+ 
+-static const GRCORE_RootSource root_source = GRCORE_ROOT_SOURCE_INIT_CODEC("lang-tang execution", enumerate_roots, &gltang_codec);
++static const GRCORE_RootSource root_source = GRCORE_ROOT_SOURCE_INIT("lang-tang execution", enumerate_roots); /* planted */
+ 
+ // ---------------------------------------------------------------------------
+ // Create and destroy

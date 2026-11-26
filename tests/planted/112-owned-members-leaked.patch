@@ -15,4 +15,4 @@
 +  /* planted: the native records are not freed */
    gcu_allocator_free(exec->allocator, hs->owned_members);
    gcu_allocator_free(exec->allocator, hs->pins);   // every pin was let go when its scope closed
-   gcu_allocator_free(exec->allocator, hs->weak_cells);
+   // Last: an instance's type lives in its registry, and the heap's objects are

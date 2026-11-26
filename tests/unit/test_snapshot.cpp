@@ -991,7 +991,8 @@ GRCORE_Result extra_settle(GRCORE_Context *, void *, void *, GRCORE_SettleMode) 
 const GRCORE_Key kExtraHooked = GRCORE_KEY_INIT("an extra hooked key", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE, nullptr, nullptr, extra_snapshot, extra_restore, extra_settle);
 
 /// A destination built by hand, for the mismatches the harness cannot make:
-/// something registered before the execution, or a heap with the wrong codec.
+/// something registered before the execution, or a heap whose own codec is not
+/// this engine's (`codec` false: the identity codec; `other`: the one given).
 struct Manual {
   tt::Tracker tracker;
   GRCORE_Group * group = nullptr;
@@ -1001,7 +1002,7 @@ struct Manual {
   GLTANG_Result created = GLTANG_ERR_INTERNAL;
   int token = 0;
 
-  Manual(Compiled & c, bool codec, const std::function<void(Manual &)> & before_execution = nullptr) {
+  Manual(Compiled & c, bool codec, const std::function<void(Manual &)> & before_execution = nullptr, const GRHEAP_ValueCodec * other = nullptr) {
     EXPECT_EQ(grcore_group_create(&tracker.allocator, &tracker.pages, &group), GRCORE_OK);
     GRCORE_Options * options;
     EXPECT_EQ(grcore_options_create(&tracker.allocator, &options), GRCORE_OK);
@@ -1011,6 +1012,9 @@ struct Manual {
     EXPECT_EQ(grheap_options_create(&tracker.allocator, &heap_options), GRHEAP_OK);
     if (codec) {
       gltang_heap_options_configure(heap_options);
+    }
+    if (other) {
+      EXPECT_EQ(grheap_options_set_value_codec(heap_options, other), GRHEAP_OK);
     }
     grheap_options_set_torture(heap_options, false);
     EXPECT_EQ(grheap_heap_create(context, heap_options, &heap), GRHEAP_OK);
@@ -1107,14 +1111,44 @@ TEST(SnapshotMismatch, ADifferentSetOfKeysWithHooksIsRefusedBeforeAnyChange) {
   EXPECT_EQ(gltang_execution_state(dst.execution), GLTANG_EXECUTION_NEW);
 }
 
-TEST(SnapshotMismatch, AHeapWithAnotherValueCodecIsRefusedBeforeAnyChange) {
+TEST(SnapshotMismatch, TheHeapsOwnCodecIsNoPartOfASnapshot) {
+  // Every word of this engine names its codec, so the destination's heap may
+  // have any codec of its own: the identity, or one that reads no word of this
+  // engine as a pointer. The restored run is collected and carried to the end.
   auto c = compile(kBuilder);
-  Snap snap = paused_snapshot(*c, 300, nullptr);
-  Manual dst(*c, false);
-  uint64_t before = dst.objects();
-  EXPECT_EQ(gltang_snapshot_restore(dst.execution, snap.s), GLTANG_ERR_INVALID);
-  EXPECT_EQ(dst.objects(), before);
-  EXPECT_EQ(gltang_execution_state(dst.execution), GLTANG_EXECUTION_NEW);
+  Reference ref = run_reference(*c, Config());
+  Snap snap = paused_snapshot(*c, ref.fuel / 2, nullptr);
+  GRHEAP_ValueCodec foreign;
+  gltang_value_codec(&foreign);
+  foreign.tag_value = foreign.tag_mask;
+  const GRHEAP_ValueCodec * codecs[] = {nullptr, &foreign};
+  for (const GRHEAP_ValueCodec * other : codecs) {
+    SCOPED_TRACE(other ? "a codec that reads no word as a pointer" : "the identity codec");
+    Manual dst(*c, false, nullptr, other);
+    ASSERT_EQ(gltang_snapshot_restore(dst.execution, snap.s), GLTANG_OK);
+    ASSERT_EQ(gltang_execution_state(dst.execution), GLTANG_EXECUTION_PAUSED);
+    uint64_t restored = dst.objects();
+    ASSERT_EQ(grheap_collect(dst.heap), GRHEAP_OK);
+    GRHEAP_Stats stats;
+    ASSERT_EQ(grheap_stats(dst.heap, &stats), GRHEAP_OK);
+    EXPECT_EQ(stats.invalid_pointers, 0u);
+    EXPECT_GT(restored, 0u);
+    GRCORE_Outcome outcome;
+    ASSERT_EQ(grcore_resume(dst.context, &outcome), GRCORE_OK);
+    ASSERT_EQ(outcome, GRCORE_OUTCOME_FINISHED);
+    ASSERT_EQ(grheap_collect(dst.heap), GRHEAP_OK);
+    ASSERT_EQ(grheap_stats(dst.heap, &stats), GRHEAP_OK);
+    EXPECT_EQ(stats.invalid_pointers, 0u);
+    char * rendered = nullptr;
+    ASSERT_EQ(gltang_execution_output_render(dst.execution, &rendered, nullptr), GLTANG_OK);
+    EXPECT_EQ(std::string(rendered), ref.seen.rendered);
+    gltang_buffer_free(rendered);
+    std::string kind;
+    std::string text;
+    oracle::canonical_result(dst.execution, &kind, &text);
+    EXPECT_EQ(kind, ref.seen.kind);
+    EXPECT_EQ(text, ref.seen.text);
+  }
 }
 
 TEST(SnapshotMismatch, ARestoreNeedsANewExecutionAndAFreshContext) {

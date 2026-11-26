@@ -627,9 +627,9 @@ TEST(Collector, ArenaModeKeepsEverythingUntilTheContextIsDestroyed) {
 }
 
 TEST(Collector, AHeapThatWasNotGivenTheCodecStillRunsCorrectly) {
-  // A host that forgets gltang_heap_options_configure gets the identity codec:
-  // a pointer is its own word, so everything works, and the integers are
-  // counted as pointers that are not.
+  // A host need not call gltang_heap_options_configure: every slot of this
+  // engine names its codec, so on a heap left with the identity codec no
+  // integer or boolean is taken for a pointer.
   Compiled compiled("a = [1, 2, 3]; b = 7; true; a;");
   tt::Tracker tracker;
   GRCORE_Group * group;
@@ -643,6 +643,9 @@ TEST(Collector, AHeapThatWasNotGivenTheCodecStillRunsCorrectly) {
   GRCORE_Outcome outcome;
   ASSERT_EQ(grcore_run(context, gltang_execution_entry, execution, &outcome), GRCORE_OK);
   ASSERT_EQ(grheap_collect(heap), GRHEAP_OK);
+  GRHEAP_Stats stats;
+  ASSERT_EQ(grheap_stats(heap, &stats), GRHEAP_OK);
+  EXPECT_EQ(stats.invalid_pointers, 0u);
   EXPECT_EQ(gltang_execution_result_kind(execution), GLTANG_KIND_ARRAY);
   EXPECT_EQ(gltang_execution_result_size(execution), 3u);
   ASSERT_EQ(grcore_context_destroy(context), GRCORE_OK);

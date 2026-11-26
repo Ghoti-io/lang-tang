@@ -279,6 +279,10 @@ struct Config {
   uint64_t calls = 512;               ///< How many calls may nest (ctang's max_call_depth); GRCORE_UNLIMITED for none.
   uint64_t gc_threshold = GRHEAP_DEFAULT_GC_THRESHOLD;
   bool arena = false;
+  /// Leave the heap's own codec one that reads no word as a pointer, as a heap
+  /// that another engine configured might. Every slot of this engine names its
+  /// own codec, so a run must not notice.
+  bool foreign_heap_codec = false;
   long fail_at = 0;                   ///< Fail the Nth allocation of the run (0: never).
   // The instruments, each three-way: -1 takes the environment's choice
   // (GRHEAP_TORTURE, GRHEAP_VERIFY, GLTANG_TEST_MOVING_STACK, which is how a
@@ -454,6 +458,12 @@ class Context {
         break;
       }
       gltang_heap_options_configure(heap_options);
+      if (config.foreign_heap_codec) {
+        GRHEAP_ValueCodec foreign;
+        gltang_value_codec(&foreign);
+        foreign.tag_value = foreign.tag_mask;
+        grheap_options_set_value_codec(heap_options, &foreign);
+      }
       grheap_options_set_gc_threshold(heap_options, config.gc_threshold);
       if (config.torture >= 0) {
         grheap_options_set_torture(heap_options, config.torture != 0);

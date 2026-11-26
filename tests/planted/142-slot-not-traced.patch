@@ -15,4 +15,4 @@
 +  (void)tracer; /* planted: no slot is traced */
  }
  
- const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL);
+ const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL, &gltang_codec);

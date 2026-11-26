@@ -425,7 +425,7 @@ static GLTANG_Value copy_instance(GLTANG_Execution * exec, GLTANG_Value v, int d
       }
       // A cell of the copy's own: sharing the source's would let a store into one slot change the other.
       const GLTANG_WeakCell * cell = gltang_object(slot);
-      child = gltang_vm_weak_cell_make(exec, type, cell->target, cell->flags);
+      child = gltang_vm_weak_cell_make(exec, cell->target, cell->flags);
       if (!gltang_v_is_kind(child, GLTANG_OBJ_WEAK)) {
         *fail = failed_with(child);
       }

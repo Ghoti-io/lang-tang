@@ -12,4 +12,4 @@
 +static const GRHEAP_WeakSpec weak_cell_spec = {GRHEAP_WEAK_CELL, offsetof(GLTANG_WeakCell, target), 0, 0, false, NULL}; /* planted */
  _Static_assert(offsetof(GLTANG_WeakCell, target) % 8u == 0, "the heap reads a weak slot at an 8-byte-aligned offset");
  
- const GRHEAP_Type gltang_type_weak_cell = GRHEAP_TYPE_INIT("lang-tang weak cell", sizeof(GLTANG_WeakCell), NULL, NULL, &weak_cell_spec, NULL, NULL);
+ const GRHEAP_Type gltang_type_weak_cell = GRHEAP_TYPE_INIT_CODEC("lang-tang weak cell", sizeof(GLTANG_WeakCell), NULL, NULL, &weak_cell_spec, NULL, NULL, &gltang_codec);

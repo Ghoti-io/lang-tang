@@ -1,0 +1,15 @@
+# 383 the engine descriptor names no codec
+# defect: the words in guest frames are decoded by the heap's own codec and what they hold is freed
+# caught by: testCustom_collector, the shared-heap test (testCustom_collector)
+#
+--- a/src/vm/execution.c
++++ b/src/vm/execution.c
+@@ -417,7 +417,7 @@
+   .memory = {NULL, NULL, NULL},
+   // Frame slots, compiled stack-map slots and deoptimization cells are read
+   // with this, whatever the heap's own codec is.
+-  .codec = &gltang_codec,
++  .codec = NULL, /* planted */
+ };
+ 
+ // ---------------------------------------------------------------------------

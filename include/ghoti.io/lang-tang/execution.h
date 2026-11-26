@@ -86,8 +86,7 @@ typedef enum {
  * Registers the engine descriptor `lang-tang` with the context (which creates
  * the guest stack), the execution's root source, and the execution itself as
  * the context's keyed state, so a context has at most one. The heap must
- * already exist (::grheap_heap_create) and should have been configured with
- * ::gltang_heap_options_configure. The execution takes a reference to the
+ * already exist (::grheap_heap_create). The execution takes a reference to the
  * program. Everything it allocates is charged to the context.
  *
  * It lives as long as the context: destroying the context frees it.
@@ -830,7 +829,8 @@ GLTANG_API GLTANG_Result gltang_snapshot_take(
  *
  * The host creates the destination context, heap and execution as it would for
  * a fresh run (the same program, the same engines registered in the same order, a
- * heap with the same value codec), attaches the libraries, and calls this. If the
+ * heap, whose own value codec may be any), attaches the libraries, and calls
+ * this. If the
  * snapshot was of a paused execution, the destination is then paused at the same
  * place and `grcore_resume` carries on (give it fuel first if the destination's
  * budget is smaller than what the run needs); if it was of a `NEW` one, the
@@ -843,8 +843,8 @@ GLTANG_API GLTANG_Result gltang_snapshot_take(
  * @param execution The destination, `NEW`.
  * @param snapshot The snapshot.
  * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for a NULL argument, an execution
- *   that is not `NEW`, a different program, engine table, set of keys or value
- *   codec, a library, native function or template that does not resolve by name,
+ *   that is not `NEW`, a different program, engine table or set of keys, a
+ *   library, native function or template that does not resolve by name,
  *   or a root layout that differs; ::GLTANG_ERR_LIMIT when the destination's
  *   memory or depth budget was too small; ::GLTANG_ERR_OOM.
  */

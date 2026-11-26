@@ -415,6 +415,9 @@ const GRCORE_EngineDescriptor gltang_engine_descriptor = {
   .reverse = DESCRIPTOR_REVERSE,
   .function_name = NULL,
   .memory = {NULL, NULL, NULL},
+  // Frame slots, compiled stack-map slots and deoptimization cells are read
+  // with this, whatever the heap's own codec is.
+  .codec = &gltang_codec,
 };
 
 // ---------------------------------------------------------------------------
@@ -461,7 +464,7 @@ static void enumerate_roots(GRCORE_Context * context, void * value, const GRCORE
   }
 }
 
-static const GRCORE_RootSource root_source = GRCORE_ROOT_SOURCE_INIT("lang-tang execution", enumerate_roots);
+static const GRCORE_RootSource root_source = GRCORE_ROOT_SOURCE_INIT_CODEC("lang-tang execution", enumerate_roots, &gltang_codec);
 
 // ---------------------------------------------------------------------------
 // Create and destroy

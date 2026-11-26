@@ -12,8 +12,8 @@
 +__attribute__((unused)) static const GRHEAP_WeakSpec weak_cell_spec = {GRHEAP_WEAK_CELL, offsetof(GLTANG_WeakCell, target), 0, 0, true, NULL};
  _Static_assert(offsetof(GLTANG_WeakCell, target) % 8u == 0, "the heap reads a weak slot at an 8-byte-aligned offset");
  
--const GRHEAP_Type gltang_type_weak_cell = GRHEAP_TYPE_INIT("lang-tang weak cell", sizeof(GLTANG_WeakCell), NULL, NULL, &weak_cell_spec, NULL, NULL);
-+const GRHEAP_Type gltang_type_weak_cell = GRHEAP_TYPE_INIT("lang-tang weak cell", sizeof(GLTANG_WeakCell), NULL, NULL, NULL, NULL, NULL); /* planted */
+-const GRHEAP_Type gltang_type_weak_cell = GRHEAP_TYPE_INIT_CODEC("lang-tang weak cell", sizeof(GLTANG_WeakCell), NULL, NULL, &weak_cell_spec, NULL, NULL, &gltang_codec);
++const GRHEAP_Type gltang_type_weak_cell = GRHEAP_TYPE_INIT_CODEC("lang-tang weak cell", sizeof(GLTANG_WeakCell), NULL, NULL, NULL, NULL, NULL, &gltang_codec); /* planted */
  
- const GRHEAP_Type gltang_type_integer = GRHEAP_TYPE_INIT("lang-tang integer", sizeof(GLTANG_IntegerObject), NULL, NULL, NULL, NULL, NULL);
- const GRHEAP_Type gltang_type_float = GRHEAP_TYPE_INIT("lang-tang float", sizeof(GLTANG_FloatObject), NULL, NULL, NULL, NULL, NULL);
+ const GRHEAP_Type gltang_type_integer = GRHEAP_TYPE_INIT_CODEC("lang-tang integer", sizeof(GLTANG_IntegerObject), NULL, NULL, NULL, NULL, NULL, &gltang_codec);
+ const GRHEAP_Type gltang_type_float = GRHEAP_TYPE_INIT_CODEC("lang-tang float", sizeof(GLTANG_FloatObject), NULL, NULL, NULL, NULL, NULL, &gltang_codec);

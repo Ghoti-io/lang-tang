@@ -297,9 +297,8 @@
  * callee must be a Tang function there, and a pause inside it is an unwind.
  *
  * A snapshot of an execution that holds an instance is refused
- * (::gltang_snapshot_refused_type names the type), and so is one whose heap
- * still holds the cell of a weak slot (it names the type of the instance the
- * oldest such cell was made for).
+ * (::gltang_snapshot_refused_type names the type). The cell of a weak slot
+ * does not refuse one by itself: it is in an image only where its instance is.
  *
  * **Threads.** A registry is built on one thread. Once sealed, it and its
  * descriptors may be read from any thread. ::gltang_type_registry_retain and
@@ -774,11 +773,7 @@ GLTANG_API GLTANG_Result gltang_execution_attach_types(
  * An instance of a host-defined type cannot be in a snapshot yet: a take of an
  * execution whose heap holds one live is refused with
  * ::GLTANG_ERR_UNSUPPORTED, and this names the type of the first instance the
- * take met. So is a take of a heap that still holds the cell of a weak slot
- * (the heap type `lang-tang weak cell`, which no image can hold), live or not
- * yet collected: the heap refuses it before any instance is met, and this
- * then names the type of the instance the oldest cell still in the heap was
- * made for. A later take that is not refused for a type clears it.
+ * take met. A later take that is not refused for a type clears it.
  */
 GLTANG_API const GLTANG_Type * gltang_snapshot_refused_type(
     const GLTANG_Execution * execution);

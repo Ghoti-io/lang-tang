@@ -189,10 +189,16 @@ A value is one 64-bit word with a tag in the low four bits.
 | `3` | A function value; the function index is in the upper bits. |
 | `0xF` | `V_UNWIND`, the interpreter's own sentinel for "a run is unwinding"; never stored. |
 
-Floats and large integers are boxed heap objects. The heap is told this through
-`gltang_heap_options_configure`, which sets the codec (tag mask `0xF`, tag
-value `0`, mask `UINT64_MAX`), so the collector treats a word with a non-zero
-tag as a number and nothing else. The first `u32` of every heap payload is its
+Floats and large integers are boxed heap objects. The codec (tag mask `0xF`,
+tag value `0`, mask `UINT64_MAX`) makes the collector treat a word with a
+non-zero tag as a number and nothing else. Every heap type of the engine, the
+execution's root source and the engine descriptor name it, so the words in
+guest frames, compiled stack maps and deoptimization cells are read by it too,
+and an engine with another word encoding can share the heap and the guest stack
+without either reading the other's words wrongly.
+`gltang_heap_options_configure` makes it the heap's own codec; that is
+optional, and decides only how a root slot that names no codec is read.
+The first `u32` of every heap payload is its
 kind: integer, float, string, array, array store, map, map store, error, library,
 native function, template, generator.
 
@@ -1387,14 +1393,10 @@ holds. No host code runs when a cell clears: `cleared` is called with the heap b
 host polls (`slot_cleared`, or a null `slot_get`). The price is one allocation per weak slot, at its first store,
 and a cell for as long as its instance lives. A collection's weak pass costs nothing while no cell exists.
 
-**A cell refuses an image.** runtime-heap refuses an image of a heap that holds an object of a type with a weak
-spec, live or not yet collected, before any hook runs, so no instance's hook gets to name anything. The execution
-records every cell it makes by its stable ID with the type of the instance it was made for (`weak_cells` in the
-handle state; IDs are held weakly, so a dead cell's is forgotten, and dead records are dropped when the list fills
-before it grows). `gltang_snapshot_take` then answers `GLTANG_ERR_UNSUPPORTED` with `gltang_snapshot_refused_type`
-naming the type of the oldest cell still in the heap; a refusal with no cell in the heap is reported as what it
-is. A cell whose ID or record cannot be had fails its store (`Out of memory`), so no cell refuses an image unnamed.
-Snapshot support for host types does not lift this; a cell has nothing to write by name.
+**A cell and an image.** An image carries weak cells, so a cell refuses nothing by itself. A cell is reached
+only through its instance, and an instance of a host-defined type refuses the take until such types can be
+written by name, so `gltang_snapshot_refused_type` names the instance's type. A cell whose instance nothing
+reaches is not in the image.
 
 **The bytes in place, and the pin.** Every operand of an operation (and every argument of a native) is pinned for
 the call by the conservative segment of the bracket's activation record, which names the copies of the operands
@@ -4499,8 +4501,8 @@ errors so far, library, native and template values by name (and a missing name,
 and a name with another kind), stable IDs and the next ID, every refusal (running,
 at-poll, in a host call, a template call in flight, a C root, a handle, a pin, a
 conservative range, a finished execution, another thread), every mismatch (a
-program, an engine table, a set of keys, a heap codec, an execution that is not
-new), allocation failure at every point of take and of restore, the destination's
+program, an engine table, a set of keys, an execution that is not new; the
+heap's own value codec is not one, since every word names its codec), allocation failure at every point of take and of restore, the destination's
 memory, depth and fuel budgets, six threads restoring one snapshot, and the
 collector's torture, barrier-verify and a moving guest stack over a restored heap.
 A scan of every blob for every host address (the libraries and their members, the
@@ -4545,8 +4547,9 @@ buffer that is not captured (the output-so-far test and the sweep fail).
 
 - No serialisation to bytes or to a file, and no snapshot that survives the process.
 - A snapshot is refused with a template call in flight, a finished execution, a
-  C root, a handle, a pin, a weak cell or a conservative range. (This engine has
-  no weak cell; a host that adds one to the heap cannot snapshot it.)
+  C root, a handle, a pin or a conservative range. A weak cell is carried: its
+  target is kept only if something else in the image reaches it, and is written
+  cleared otherwise.
 - A template that has run must be reachable from the execution's layers (the
   libraries, the main program's, the built-ins); one reachable only from another
   template program's own libraries is refused. A native or a library the program

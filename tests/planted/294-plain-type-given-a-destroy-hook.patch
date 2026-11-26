@@ -8,8 +8,8 @@
    }
  }
  
--const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL);
-+const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, NULL); /* planted */
+-const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL, &gltang_codec);
++const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, NULL, &gltang_codec); /* planted */
  
  // An instance of a type with a finalizer: the same layout, trace and image
  // hook, and a destroy hook that runs the finalizer (custom.c). A type of its

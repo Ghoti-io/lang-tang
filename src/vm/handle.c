@@ -821,7 +821,7 @@ static GLTANG_Result weak_slot_set(GLTANG_NativeCall * call, GLTANG_Handle handl
   }
   // The first store makes the cell, a GC point: the value is held by the cell's maker, and the instance is read again
   // from its handle after it.
-  GLTANG_Value made = gltang_vm_weak_cell_make(exec, holder->type, v, flags);
+  GLTANG_Value made = gltang_vm_weak_cell_make(exec, v, flags);
   if (is_failure(call, made)) {
     return failed_value(call, made);
   }
@@ -1258,7 +1258,6 @@ void gltang_vm_handles_destroy(GLTANG_Execution * exec) {
   }
   gcu_allocator_free(exec->allocator, hs->owned_members);
   gcu_allocator_free(exec->allocator, hs->pins);   // every pin was let go when its scope closed
-  gcu_allocator_free(exec->allocator, hs->weak_cells);
   // Last: an instance's type lives in its registry, and the heap's objects are
   // unreachable by now. This runs from the execution's key destructor, before
   // the heap is destroyed (the context destroys its keys in reverse order of

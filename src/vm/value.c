@@ -30,6 +30,13 @@
 #include <ghoti.io/lang-tang/value.h>
 #include "vm_internal.h"
 
+// A word is a pointer when its low four bits are clear; it then is its own
+// address. Everything else - integers, booleans, function values - is an
+// immediate, which the tracer ignores without comment. Every heap type and the
+// execution's root source name this codec, so that the words are read this way
+// whatever the heap's own codec is.
+const GRHEAP_ValueCodec gltang_codec = {.tag_mask = GLTANG_TAG_MASK, .tag_value = 0, .mask = UINT64_MAX, .shift = 0, .base = 0};
+
 // ---------------------------------------------------------------------------
 // Heap types. The trace functions report every slot that can hold a value or a
 // pointer, and nothing else; string and number objects are leaves.
@@ -74,13 +81,13 @@ static void custom_trace(GRHEAP_Tracer * tracer, void * payload) {
   }
 }
 
-const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL);
+const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL, &gltang_codec);
 
 // An instance of a type with a finalizer: the same layout, trace and image
 // hook, and a destroy hook that runs the finalizer (custom.c). A type of its
 // own, chosen when the instance is made, so an instance of a type with none
 // has no destroy hook to run.
-const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, NULL);
+const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT_CODEC("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, NULL, &gltang_codec);
 
 // The cell of a weak slot (vm_internal.h, GLTANG_WeakCell): no trace (its one
 // slot is the weak one, which the heap handles), the value codec's words
@@ -91,33 +98,25 @@ const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT("lang-tang custom 
 static const GRHEAP_WeakSpec weak_cell_spec = {GRHEAP_WEAK_CELL, offsetof(GLTANG_WeakCell, target), 0, 0, true, NULL};
 _Static_assert(offsetof(GLTANG_WeakCell, target) % 8u == 0, "the heap reads a weak slot at an 8-byte-aligned offset");
 
-const GRHEAP_Type gltang_type_weak_cell = GRHEAP_TYPE_INIT("lang-tang weak cell", sizeof(GLTANG_WeakCell), NULL, NULL, &weak_cell_spec, NULL, NULL);
+const GRHEAP_Type gltang_type_weak_cell = GRHEAP_TYPE_INIT_CODEC("lang-tang weak cell", sizeof(GLTANG_WeakCell), NULL, NULL, &weak_cell_spec, NULL, NULL, &gltang_codec);
 
-const GRHEAP_Type gltang_type_integer = GRHEAP_TYPE_INIT("lang-tang integer", sizeof(GLTANG_IntegerObject), NULL, NULL, NULL, NULL, NULL);
-const GRHEAP_Type gltang_type_float = GRHEAP_TYPE_INIT("lang-tang float", sizeof(GLTANG_FloatObject), NULL, NULL, NULL, NULL, NULL);
-const GRHEAP_Type gltang_type_string = GRHEAP_TYPE_INIT("lang-tang string", sizeof(GLTANG_StringBlock), NULL, NULL, NULL, NULL, NULL);
-const GRHEAP_Type gltang_type_array = GRHEAP_TYPE_INIT("lang-tang array", sizeof(GLTANG_ArrayObject), array_trace, NULL, NULL, NULL, NULL);
-const GRHEAP_Type gltang_type_array_store = GRHEAP_TYPE_INIT("lang-tang array storage", sizeof(GLTANG_ArrayStore), array_store_trace, NULL, NULL, NULL, NULL);
-const GRHEAP_Type gltang_type_map = GRHEAP_TYPE_INIT("lang-tang map", sizeof(GLTANG_MapObject), map_trace, NULL, NULL, NULL, NULL);
-const GRHEAP_Type gltang_type_map_store = GRHEAP_TYPE_INIT("lang-tang map storage", sizeof(GLTANG_MapStore), map_store_trace, NULL, NULL, NULL, NULL);
-const GRHEAP_Type gltang_type_error = GRHEAP_TYPE_INIT("lang-tang error", sizeof(GLTANG_ErrorObject), NULL, NULL, NULL, NULL, NULL);
+const GRHEAP_Type gltang_type_integer = GRHEAP_TYPE_INIT_CODEC("lang-tang integer", sizeof(GLTANG_IntegerObject), NULL, NULL, NULL, NULL, NULL, &gltang_codec);
+const GRHEAP_Type gltang_type_float = GRHEAP_TYPE_INIT_CODEC("lang-tang float", sizeof(GLTANG_FloatObject), NULL, NULL, NULL, NULL, NULL, &gltang_codec);
+const GRHEAP_Type gltang_type_string = GRHEAP_TYPE_INIT_CODEC("lang-tang string", sizeof(GLTANG_StringBlock), NULL, NULL, NULL, NULL, NULL, &gltang_codec);
+const GRHEAP_Type gltang_type_array = GRHEAP_TYPE_INIT_CODEC("lang-tang array", sizeof(GLTANG_ArrayObject), array_trace, NULL, NULL, NULL, NULL, &gltang_codec);
+const GRHEAP_Type gltang_type_array_store = GRHEAP_TYPE_INIT_CODEC("lang-tang array storage", sizeof(GLTANG_ArrayStore), array_store_trace, NULL, NULL, NULL, NULL, &gltang_codec);
+const GRHEAP_Type gltang_type_map = GRHEAP_TYPE_INIT_CODEC("lang-tang map", sizeof(GLTANG_MapObject), map_trace, NULL, NULL, NULL, NULL, &gltang_codec);
+const GRHEAP_Type gltang_type_map_store = GRHEAP_TYPE_INIT_CODEC("lang-tang map storage", sizeof(GLTANG_MapStore), map_store_trace, NULL, NULL, NULL, NULL, &gltang_codec);
+const GRHEAP_Type gltang_type_error = GRHEAP_TYPE_INIT_CODEC("lang-tang error", sizeof(GLTANG_ErrorObject), NULL, NULL, NULL, NULL, NULL, &gltang_codec);
 
 // ---------------------------------------------------------------------------
 // The codec
 // ---------------------------------------------------------------------------
 
 void gltang_value_codec(GRHEAP_ValueCodec * out_codec) {
-  if (!out_codec) {
-    return;
+  if (out_codec) {
+    *out_codec = gltang_codec;
   }
-  // A word is a pointer when its low four bits are clear; it then is its own
-  // address. Everything else - integers, booleans, function values - is an
-  // immediate, which the tracer ignores without comment.
-  out_codec->tag_mask = GLTANG_TAG_MASK;
-  out_codec->tag_value = 0;
-  out_codec->mask = UINT64_MAX;
-  out_codec->shift = 0;
-  out_codec->base = 0;
 }
 
 GLTANG_Result gltang_heap_options_configure(GRHEAP_Options * options) {

@@ -1,0 +1,15 @@
+# 380 the host-defined instance type names no codec
+# defect: an instance's slots are decoded by another engine's codec and freed
+# caught by: testCustom_collector, the shared-heap test (testCustom_collector)
+#
+--- a/src/vm/value.c
++++ b/src/vm/value.c
+@@ -81,7 +81,7 @@
+   }
+ }
+ 
+-const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL, &gltang_codec);
++const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL, NULL); /* planted */
+ 
+ // An instance of a type with a finalizer: the same layout, trace and image
+ // hook, and a destroy hook that runs the finalizer (custom.c). A type of its

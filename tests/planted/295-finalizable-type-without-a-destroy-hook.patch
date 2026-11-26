@@ -8,8 +8,8 @@
  // hook, and a destroy hook that runs the finalizer (custom.c). A type of its
  // own, chosen when the instance is made, so an instance of a type with none
  // has no destroy hook to run.
--const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, NULL);
-+const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL); /* planted */
+-const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT_CODEC("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, NULL, &gltang_codec);
++const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT_CODEC("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL, &gltang_codec); /* planted */
  
  // The cell of a weak slot (vm_internal.h, GLTANG_WeakCell): no trace (its one
  // slot is the weak one, which the heap handles), the value codec's words

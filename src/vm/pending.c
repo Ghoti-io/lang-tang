@@ -52,7 +52,7 @@ static void pending_trace(GRHEAP_Tracer * tracer, void * payload) {
   }
 }
 
-const GRHEAP_Type gltang_type_pending = GRHEAP_TYPE_INIT("lang-tang pending", sizeof(GLTANG_PendingObject), pending_trace, NULL, NULL, gltang_vm_pending_snapshot, NULL);
+const GRHEAP_Type gltang_type_pending = GRHEAP_TYPE_INIT_CODEC("lang-tang pending", sizeof(GLTANG_PendingObject), pending_trace, NULL, NULL, gltang_vm_pending_snapshot, NULL, &gltang_codec);
 
 GRHEAP_Result gltang_vm_pending_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * writer) {
   (void)writer;

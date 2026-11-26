@@ -654,7 +654,7 @@ bool relocation_requested() {
  * own reference to the registry is let go once it is attached, so that only the execution and the instances hold it.
  * The context is destroyed before this returns, so every finalizer has run by then.
  */
-Out run(const std::string & source, Probe & probe, const Config & config = Config(), const RunSetup & setup = RunSetup(), bool drop_registry = false) {
+Out run(const std::string & source, Probe & probe, const Config & config = Config(), const RunSetup & setup = RunSetup(), bool drop_registry = false, const RunSetup & after = RunSetup()) {
   Out out;
   Compiled compiled(source);
   EXPECT_TRUE(compiled.ok()) << source << ": " << compiled.error.message;
@@ -718,6 +718,9 @@ Out run(const std::string & source, Probe & probe, const Config & config = Confi
       out.moved = moved.moved;
     }
 #endif
+    if (after) {
+      after(context, probe);
+    }
     probe.context = nullptr;
   }
   for (const std::string & f : probe.failures) {
@@ -864,6 +867,48 @@ TEST(CollectorRegistry, RegistrationRefusesWhatTheModelCannotHold) {
 }
 
 // ---------------------------------------------------------------------------
+// A heap shared with another engine
+// ---------------------------------------------------------------------------
+
+TEST(SharedHeap, EveryTypeTheFramesAndTheExecutionReadTheirWordsWithTheirOwnCodec) {
+  // The values are held by variables, by a function's frame across allocations,
+  // and by one another: strings and floats in an array and in a map, a
+  // generator held only by a bound method, and a node with a string array in
+  // its strong slot, a live node behind one weak slot and a dead one behind the
+  // other. A run, and a collection after it, must keep and clear the same
+  // things when the heap's own codec reads no word as a pointer.
+  const char * source = USE "use random; "
+      "function build(i) { s = \"p\" + i; t = [s, 2.5 + i]; u = {k: t, v: \"q\" + s}; return [s, t, u]; } "
+      "a = [\"x\" + \"y\", 1.5, {k: [2.5, \"z\" + \"w\"]}]; b = null; "
+      "for (i = 0; i < 20; i += 1) { b = build(i); } "
+      "f = random.seeded(5).set_seed; n = c.node(); c.set(n, 1, [\"s\" + \"t\"]); held = c.node(); c.set(held, 1, [3.5]); "
+      "c.set(n, 0, held); c.set(n, 2, c.node()); c.collect(); f(7); [a, b, c.get(n, 1), c.get(held, 1)];";
+  std::vector<Config> arms = collector_arms();
+  arms.push_back(forced_torture());
+  arms.back().jit_threshold = 1;
+  for (size_t arm = 0; arm < arms.size(); ++arm) {
+    GRHEAP_Stats results[2];
+    std::string described[2];
+    for (int foreign = 0; foreign < 2; ++foreign) {
+      Config config = arms[arm];
+      config.gc_threshold = GRCORE_UNLIMITED;
+      config.foreign_heap_codec = foreign != 0;
+      Probe probe;
+      Out o = run(source, probe, config, RunSetup(), false, [&](Context & context, Probe &) {
+        EXPECT_EQ(grheap_collect(context.heap), GRHEAP_OK);
+        EXPECT_EQ(grheap_stats(context.heap, &results[foreign]), GRHEAP_OK);
+      });
+      ASSERT_TRUE(o.finished) << "arm " << arm << ", foreign " << foreign << ": " << o.described;
+      described[foreign] = o.described;
+    }
+    EXPECT_EQ(described[1], described[0]) << "arm " << arm;
+    EXPECT_EQ(results[1].weak_cleared, results[0].weak_cleared) << "arm " << arm;
+    EXPECT_EQ(results[1].live_objects, results[0].live_objects) << "arm " << arm;
+    EXPECT_EQ(results[1].invalid_pointers, 0u) << "arm " << arm;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Weak slots
 // ---------------------------------------------------------------------------
 
@@ -992,23 +1037,20 @@ TEST(WeakSlots, AWeakTargetThatMovesIsReadAtItsNewAddress) {
   }
 }
 
-TEST(WeakSlots, ASnapshotIsRefusedWhileACellExistsAndNamesTheType) {
-  // The run pauses with a node whose weak slot has a cell: every take is refused, and the refusal names node. The
-  // instance names itself through its own hook; a cell left behind by an instance that died (not yet collected)
-  // names the type of the instance that made a cell first.
-  // The heap refuses an image while it holds a cell, before any instance's hook runs, so the name comes from the
-  // execution's record of its cells: the type of the instance the oldest cell still in the heap was made for. The
-  // second program lets its instance go before it pauses, and makes no garbage that would start a collection, so the
-  // cell is still in the heap, unreachable (torture would collect it at the first poll: it is off here). The third
-  // makes a node's cell, collects it with its node, then makes a point's: the refusal names point, not node.
+TEST(WeakSlots, ASnapshotIsRefusedByALiveInstanceAndNeverByACellAlone) {
+  // The run pauses with weak cells in the heap. A cell is carried by an image and refuses nothing itself: the take is
+  // refused while an instance is reachable, and names that instance's type. The second program lets its instance go
+  // before it pauses and starts no collection, so the cell is still in the heap, unreachable (torture would collect it
+  // at the first poll: it is off here), and the take succeeds. The third makes a node's cell, collects it with its
+  // node, then makes a point's: the refusal names point.
   struct Case {
     const char * source;
-    bool names_point;
+    const GLTANG_Type * Probe::* names;  ///< Null: the take succeeds.
   };
   const Case cases[] = {
-    {USE "n = c.node(); c.set(n, 0, c.node()); i = 0; while (true) { i = i + 1; }", false},
-    {USE "n = c.node(); c.set(n, 0, c.node()); n = null; i = 0; while (true) { i = i + 1; }", false},
-    {USE "n = c.node(); c.set(n, 0, c.node()); n = null; c.collect(); p = c.point(1); c.set(p, 2, c.node()); i = 0; while (true) { i = i + 1; }", true},
+    {USE "n = c.node(); c.set(n, 0, c.node()); i = 0; while (true) { i = i + 1; }", &Probe::node},
+    {USE "n = c.node(); c.set(n, 0, c.node()); n = null; i = 0; while (true) { i = i + 1; }", nullptr},
+    {USE "n = c.node(); c.set(n, 0, c.node()); n = null; c.collect(); p = c.point(1); c.set(p, 2, c.node()); i = 0; while (true) { i = i + 1; }", &Probe::point},
   };
   for (const Case & k : cases) {
     const char * source = k.source;
@@ -1033,9 +1075,16 @@ TEST(WeakSlots, ASnapshotIsRefusedWhileACellExistsAndNamesTheType) {
     context.execute();
     ASSERT_TRUE(context.paused()) << source << ": " << context.describe();
     GLTANG_Snapshot * snapshot = nullptr;
-    EXPECT_EQ(gltang_snapshot_take(context.execution, &snapshot), GLTANG_ERR_UNSUPPORTED) << source;
-    EXPECT_TRUE(gltang_type_same(gltang_snapshot_refused_type(context.execution), k.names_point ? probe.point : probe.node)) << source;
-    EXPECT_EQ(snapshot, nullptr);
+    if (k.names) {
+      EXPECT_EQ(gltang_snapshot_take(context.execution, &snapshot), GLTANG_ERR_UNSUPPORTED) << source;
+      EXPECT_TRUE(gltang_type_same(gltang_snapshot_refused_type(context.execution), probe.*k.names)) << source;
+      EXPECT_EQ(snapshot, nullptr);
+    }
+    else {
+      EXPECT_EQ(gltang_snapshot_take(context.execution, &snapshot), GLTANG_OK) << source;
+      EXPECT_EQ(gltang_snapshot_refused_type(context.execution), nullptr) << source;
+      gltang_snapshot_release(snapshot);
+    }
     probe.context = nullptr;
   }
 }

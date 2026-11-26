@@ -1,0 +1,15 @@
+# 382 the native function type names no codec
+# defect: the value a method is bound to is decoded by another engine's codec and freed
+# caught by: testCustom_collector, the shared-heap test (testCustom_collector)
+#
+--- a/src/vm/libvalue.c
++++ b/src/vm/libvalue.c
+@@ -57,7 +57,7 @@
+ // A library, a native function and a template hold a pointer to a host object:
+ // the hooks write its name and resolve it again (snapshot.c).
+ const GRHEAP_Type gltang_type_library = GRHEAP_TYPE_INIT_CODEC("lang-tang library", sizeof(GLTANG_LibraryObject), NULL, NULL, NULL, gltang_vm_library_snapshot, gltang_vm_library_restore, &gltang_codec);
+-const GRHEAP_Type gltang_type_native = GRHEAP_TYPE_INIT_CODEC("lang-tang native function", sizeof(GLTANG_NativeObject), native_trace, NULL, NULL, gltang_vm_native_snapshot, gltang_vm_native_restore, &gltang_codec);
++const GRHEAP_Type gltang_type_native = GRHEAP_TYPE_INIT_CODEC("lang-tang native function", sizeof(GLTANG_NativeObject), native_trace, NULL, NULL, gltang_vm_native_snapshot, gltang_vm_native_restore, NULL); /* planted */
+ const GRHEAP_Type gltang_type_template = GRHEAP_TYPE_INIT_CODEC("lang-tang template", sizeof(GLTANG_TemplateObject), NULL, NULL, NULL, gltang_vm_template_snapshot, gltang_vm_template_restore, &gltang_codec);
+ const GRHEAP_Type gltang_type_rng = GRHEAP_TYPE_INIT_CODEC("lang-tang generator", sizeof(GLTANG_RngObject), NULL, NULL, NULL, NULL, NULL, &gltang_codec);
+ 
