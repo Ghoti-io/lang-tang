@@ -1,5 +1,5 @@
 # Copied from runtime-heap's Makefile, which was copied from runtime-core's,
-# which was copied from color's, per CONVENTIONS.md section 12. PROJECT, the
+# which was copied from color's. PROJECT, the
 # dependency block (cutil and unicode), the generated parser and scanner, the
 # `tang` command, the oracle, the corpus gates and the fuzz replay changed.
 #
@@ -115,10 +115,10 @@ else ifeq ($(UNAME_S), Darwin)
 	override BUILD := mac/$(BUILD)
 
 # The MINGW64 branch below has been cross-built and run under wine, with a
-# uname and cygpath that imitate MSYS2 (tools/xwin/m1-run.sh in the workspace);
+# uname and cygpath that imitate MSYS2 (the suite repository's tools/xwin/m1-run.sh);
 # that includes GLTANG_API's dllexport/dllimport switching, which the probe
 # consumes. It has not run on a Windows machine, and the MINGW32 branch has not
-# run at all. See notes/suite/WINDOWS-TODO.md.
+# run at all.
 else ifeq ($(findstring MINGW32_NT,$(UNAME_S)),MINGW32_NT)
 	OS_NAME := Windows
 	LIB_EXTENSION := dll
@@ -261,7 +261,7 @@ CUTIL_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --c
 CUTIL_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(CUTIL_PC) 2>/dev/null)
 ifeq ($(strip $(CUTIL_CFLAGS)),)
 ifndef SKIP_DEP_CHECK
-$(error ghoti.io-cutil was not found by pkg-config. Run ./bootstrap.sh at the root of the workspace - two levels up, the directory holding libs/ - to build and install the suite into a local prefix, then pass the same PREFIX here - or point PKG_CONFIG_PATH at the directory holding its .pc file. There is deliberately no sibling-checkout fallback.)
+$(error ghoti.io-cutil was not found by pkg-config. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file. There is deliberately no sibling-checkout fallback.)
 endif
 endif
 INCLUDE += $(CUTIL_CFLAGS)
@@ -273,7 +273,7 @@ UNICODE_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config -
 UNICODE_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(UNICODE_PC) 2>/dev/null)
 ifeq ($(strip $(UNICODE_CFLAGS)),)
 ifndef SKIP_DEP_CHECK
-$(error ghoti.io-unicode was not found by pkg-config. Run ./bootstrap.sh at the root of the workspace - two levels up, the directory holding libs/ - to build and install the suite into a local prefix, then pass the same PREFIX here - or point PKG_CONFIG_PATH at the directory holding its .pc file. There is deliberately no sibling-checkout fallback.)
+$(error ghoti.io-unicode was not found by pkg-config. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file. There is deliberately no sibling-checkout fallback.)
 endif
 endif
 INCLUDE += $(UNICODE_CFLAGS)
@@ -286,7 +286,7 @@ RCORE_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --c
 RCORE_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(RCORE_PC) 2>/dev/null)
 ifeq ($(strip $(RCORE_CFLAGS)),)
 ifndef SKIP_DEP_CHECK
-$(error ghoti.io-runtime-core was not found by pkg-config. Run ./bootstrap.sh at the root of the workspace - two levels up, the directory holding libs/ - to build and install the suite into a local prefix, then pass the same PREFIX here - or point PKG_CONFIG_PATH at the directory holding its .pc file. There is deliberately no sibling-checkout fallback.)
+$(error ghoti.io-runtime-core was not found by pkg-config. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file. There is deliberately no sibling-checkout fallback.)
 endif
 endif
 INCLUDE += $(RCORE_CFLAGS)
@@ -297,7 +297,7 @@ RHEAP_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --c
 RHEAP_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(RHEAP_PC) 2>/dev/null)
 ifeq ($(strip $(RHEAP_CFLAGS)),)
 ifndef SKIP_DEP_CHECK
-$(error ghoti.io-runtime-heap was not found by pkg-config. Run ./bootstrap.sh at the root of the workspace - two levels up, the directory holding libs/ - to build and install the suite into a local prefix, then pass the same PREFIX here - or point PKG_CONFIG_PATH at the directory holding its .pc file. There is deliberately no sibling-checkout fallback.)
+$(error ghoti.io-runtime-heap was not found by pkg-config. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file. There is deliberately no sibling-checkout fallback.)
 endif
 endif
 INCLUDE += $(RHEAP_CFLAGS)
@@ -313,7 +313,7 @@ RJIT_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cf
 RJIT_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(RJIT_PC) 2>/dev/null)
 ifeq ($(strip $(RJIT_CFLAGS)),)
 ifndef SKIP_DEP_CHECK
-$(error ghoti.io-runtime-jit was not found by pkg-config. The baseline JIT needs it. Run ./bootstrap.sh at the root of the workspace - two levels up, the directory holding libs/ - to build and install the suite into a local prefix, then pass the same PREFIX here - or point PKG_CONFIG_PATH at the directory holding its .pc file - or pass JIT=no to build the interpreter-only engine. There is deliberately no sibling-checkout fallback.)
+$(error ghoti.io-runtime-jit was not found by pkg-config. The baseline JIT needs it. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file, or pass JIT=no to build the interpreter-only engine. There is deliberately no sibling-checkout fallback.)
 endif
 endif
 JIT_CFLAGS := -DGLTANG_WITH_JIT $(RJIT_CFLAGS)
@@ -343,7 +343,7 @@ RDEBUG_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --
 RDEBUG_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(RDEBUG_PC) 2>/dev/null)
 ifeq ($(strip $(RDEBUG_CFLAGS)),)
 ifndef SKIP_DEP_CHECK
-$(error ghoti.io-runtime-debug was not found by pkg-config. The tang command and the web-server example use it. Run ./bootstrap.sh at the root of the workspace - two levels up, the directory holding libs/ - to build and install the suite into a local prefix, then pass the same PREFIX here - or point PKG_CONFIG_PATH at the directory holding its .pc file - or pass WITH_DEBUG=no to build the library and its tests without the two hosts. There is deliberately no sibling-checkout fallback.)
+$(error ghoti.io-runtime-debug was not found by pkg-config. The tang command and the web-server example use it. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file, or pass WITH_DEBUG=no to build the library and its tests without the two hosts. There is deliberately no sibling-checkout fallback.)
 endif
 endif
 TEXT_BRANCH ?= $(if $(filter -dev,$(DEPENDENCY_RELEASE_BRANCH)),-dev,-0)$(DEPENDENCY_BUILD_SUFFIX)
@@ -352,7 +352,7 @@ TEXT_CFLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cf
 TEXT_LIBS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs $(TEXT_PC) 2>/dev/null)
 ifeq ($(strip $(TEXT_CFLAGS)),)
 ifndef SKIP_DEP_CHECK
-$(error ghoti.io-text was not found by pkg-config. runtime-debug requires it, so the tang command and the web-server example do. Run ./bootstrap.sh at the root of the workspace - two levels up, the directory holding libs/ - to build and install the suite into a local prefix, then pass the same PREFIX here - or point PKG_CONFIG_PATH at the directory holding its .pc file - or pass WITH_DEBUG=no. There is deliberately no sibling-checkout fallback.)
+$(error ghoti.io-text was not found by pkg-config. runtime-debug requires it, so the tang command and the web-server example do. Install it - the suite's install.sh (https://github.com/Ghoti-io/suite) builds and installs every library in dependency order - and pass the same PREFIX here, or point PKG_CONFIG_PATH at the directory holding its .pc file, or pass WITH_DEBUG=no. There is deliberately no sibling-checkout fallback.)
 endif
 endif
 # What the two hosts add to their compile and link lines, and nothing else does.
@@ -371,7 +371,7 @@ DEP_LIBS := $(RJIT_LIBS) $(RHEAP_LIBS) $(RCORE_LIBS) $(UNICODE_LIBS) $(CUTIL_LIB
 
 # bison and flex generate the parser and the scanner. A generator that cannot
 # run stops the build and names what is missing; nothing is written in its
-# place (CONVENTIONS.md section 6).
+# place.
 ifndef SKIP_DEP_CHECK
 ifeq ($(shell command -v bison 2>/dev/null),)
 $(error bison was not found. It generates the parser; install it (version 3.8.2 or later) and run make again.)
@@ -501,7 +501,7 @@ $(LIBVER_GEN): force-libver
 		' * along with this program.  If not, see <https://www.gnu.org/licenses/>.' \
 		' */' \
 		'' \
-		'// Generated by the Makefile. Do not edit; see CONVENTIONS.md section 4.' \
+		'// Generated by the Makefile. Do not edit.' \
 		'#ifndef GHOTI_IO_GLTANG_LIBVER_GEN_H' \
 		'#define GHOTI_IO_GLTANG_LIBVER_GEN_H' \
 		'' \
@@ -1422,7 +1422,7 @@ ORACLE_RPATH := $(foreach f,$(filter -L%,$(ORACLE_LIBS)),-Wl,-rpath,$(patsubst -
 oracle-present:
 	@if ! PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --exists $(ORACLE_PC) 2>/dev/null; then \
 		printf 'test-oracle: ctang (pkg-config package %s) was not found, and the oracle differential does not skip.\n' "$(ORACLE_PC)" >&2; \
-		printf 'Run ./bootstrap.sh at the root of the workspace to install ctang, then pass the same PREFIX here,\n' >&2; \
+		printf 'Install ctang - install.sh in https://github.com/Ghoti-io/suite builds it - then pass the same PREFIX here,\n' >&2; \
 		printf 'or point PKG_CONFIG_PATH at the directory holding %s.pc.\n' "$(ORACLE_PC)" >&2; \
 		exit 1; \
 	fi
