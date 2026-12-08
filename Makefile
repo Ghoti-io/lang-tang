@@ -404,7 +404,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # check-symbols is right to reject in a shipping library.
 TEST_GATES ?= check-symbols check-aliasing check-stamps check-fp-contract check-labels \
 	check-edges check-gates check-vscode check-backend-required check-oracle-absent examples cli-test fuzz-replay \
-	test-oracle check-planted-quick
+	test-oracle check-planted-quick check-sanitizer-build
 
 # Valgrind runs threads one at a time under a lock that is not fair by default:
 # a thread that never blocks (the interpreter loop) can hold it for minutes while
@@ -704,7 +704,7 @@ endif
 .PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-stamps check-fp-contract check-aliasing test-nojit test-nodebug
 .PHONY: check-planted check-planted-quick check-planted-slow check-planted-selftest check-planted-tsan check-planted-relocate test-relocate test-relocate-run
 .PHONY: check-labels check-edges check-gates check-vscode check-backend-required check-oracle-absent bench test-tsan test-torture test-oracle fuzz-diff cli-test fuzz-replay fuzz-parse
-.PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
+.PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch check-sanitizer-build
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
 .PHONY: fuzz fuzz-clean
 
@@ -1372,6 +1372,25 @@ ifeq ($(OS_NAME), Linux)
 	@printf '\nTSan suite clean.\n'
 else
 	@printf 'ThreadSanitizer builds are only supported on Linux\n' >&2; exit 1
+endif
+
+# The sanitizer trees are built with their own flags (-O1 and the
+# instrumentation), and with -Werror a warning that only those flags raise
+# fails test-asan or test-tsan while `make test` passes; that goes unseen until
+# someone runs one of them, because nothing else builds those trees. So `make
+# test` builds every ASan+UBSan and ThreadSanitizer test program, library
+# objects and test objects and the link, without running them: running is
+# test-asan's and test-tsan's job. test-tsan links against the plain
+# dependencies in PREFIX, so the link needs nothing built with ThreadSanitizer.
+# test-torture runs a subset of the same ASan+UBSan programs, so it adds
+# nothing to build here. Linux only, where both sanitizers are part of the
+# toolchain.
+check-sanitizer-build: ## Fail if the ASan+UBSan or ThreadSanitizer test programs stop building
+ifeq ($(OS_NAME), Linux)
+check-sanitizer-build: $(ASAN_TEST_EXECUTABLES) $(TSAN_TEST_EXECUTABLES)
+	@printf 'The ASan+UBSan and ThreadSanitizer test programs build.\n'
+else
+	@printf 'check-sanitizer-build: skipped (Linux only)\n'
 endif
 
 ####################################################################
