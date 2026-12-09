@@ -569,6 +569,7 @@ typedef struct GLTANG_HandleState {
   GLTANG_GuestRequest request;            ///< The request the callback running has made, read at once when it returns (custom.c, libvalue.c).
   uint64_t nested_requests;               ///< Requests run as a nested activation (a site inside a C loop); zero at every instruction site.
   uint64_t suspensions;                   ///< Requests that suspended: a pending record was made.
+  uint64_t replayed_copies;               ///< A type's `copy` called while an instruction ran again to continue a pending record: zero by design, counted for the tests.
   GLTANG_Pin * pins;                      ///< Instances gltang_handle_custom_bytes pinned (grheap_pin), innermost callback's last; unpinned when the scope that pinned closes.
   size_t pin_count;
   size_t pin_capacity;

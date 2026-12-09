@@ -60,6 +60,7 @@ struct Fx {
   bool direct = false;                 ///< Answer without asking (the reference).
   std::vector<std::string> * log = nullptr;
   int id = 0;
+  int entries = 0;                     ///< First entries of an operation (act), continuations not counted.
 };
 
 Fx * fx_of(void * user) {
@@ -152,6 +153,7 @@ GLTANG_OpStatus ask(GLTANG_NativeCall * call, GLTANG_Handle f, int64_t state_val
 
 GLTANG_OpStatus act(GLTANG_NativeCall * call, void * user, GLTANG_Handle self, GLTANG_TypeOp op, int target) {
   Fx * fx = fx_of(user);
+  ++fx->entries;
   Bytes b;
   if (!read_bytes(call, self, &b)) {
     return GLTANG_OP_ERROR;
@@ -866,6 +868,26 @@ GLTANG_OpStatus heavy_cont(GLTANG_NativeCall * call, void *, GLTANG_Handle, GLTA
 const GLTANG_Continuation kHeavyTable[] = {{"heavy_cont", heavy_cont}};
 
 // ---------------------------------------------------------------------------
+// val: a value type whose `copy` counts, stored by the operations of `ops`
+// ---------------------------------------------------------------------------
+
+struct ValUser {
+  const GLTANG_Type ** type = nullptr;
+  int copies = 0;
+};
+
+GLTANG_OpStatus val_copy(GLTANG_NativeCall * call, void * user, GLTANG_Handle) {
+  ValUser * u = static_cast<ValUser *>(user);
+  ++u->copies;
+  GLTANG_Handle h;
+  if (gltang_handle_make_custom(call, *u->type, &h) != GLTANG_OK) {
+    return GLTANG_OP_ERROR;
+  }
+  gltang_call_return_handle(call, h);
+  return GLTANG_OP_OK;
+}
+
+// ---------------------------------------------------------------------------
 // The fixture a test builds: the types, the natives and what they log
 // ---------------------------------------------------------------------------
 
@@ -881,6 +903,8 @@ struct Types {
   const GLTANG_Type * emb = nullptr;
   const GLTANG_Type * fwd = nullptr;
   const GLTANG_Type * tprint = nullptr;
+  const GLTANG_Type * val = nullptr;
+  ValUser val_user;
   Fx fx_req, fx_ref, fx_log;
   std::vector<std::string> log;
   Types() {
@@ -971,6 +995,15 @@ struct Types {
     d.continuations = kViewTable;
     d.continuation_count = 1;
     EXPECT_EQ(gltang_type_registry_add(registry, &d, &tprint), GLTANG_OK);
+
+    val_user.type = &val;
+    d = GLTANG_TYPE_DESCRIPTOR_INIT;
+    d.name = "val";
+    d.slot_count = 1;
+    d.user = &val_user;
+    d.copy_semantics = GLTANG_COPY_VALUE;
+    d.copy = val_copy;
+    EXPECT_EQ(gltang_type_registry_add(registry, &d, &val), GLTANG_OK);
   }
   ~Types() { gltang_type_registry_release(registry); }
   Types(const Types &) = delete;
@@ -1024,6 +1057,7 @@ void install(Context & context, Types & t) {
   EXPECT_EQ(gltang_library_add_native(lib, "emb", make_instance<&Types::emb>, &t), GLTANG_OK);
   EXPECT_EQ(gltang_library_add_native(lib, "fwd", make_instance<&Types::fwd>, &t), GLTANG_OK);
   EXPECT_EQ(gltang_library_add_native(lib, "tprint", make_instance<&Types::tprint>, &t), GLTANG_OK);
+  EXPECT_EQ(gltang_library_add_native(lib, "val", make_instance<&Types::val>, &t), GLTANG_OK);
   EXPECT_EQ(gltang_library_add_native(lib, "seterr", seterr, nullptr), GLTANG_OK);
   EXPECT_EQ(gltang_library_add_native(lib, "failnext", failnext, nullptr), GLTANG_OK);
   EXPECT_EQ(gltang_library_add_native(lib, "keep", keep, nullptr), GLTANG_OK);
@@ -1054,6 +1088,9 @@ struct Result {
   uint64_t pending_depth = 0;
   uint64_t nested = 0;
   uint64_t suspended = 0;
+  uint64_t replayed_copies = 0;  ///< Copies made while an instruction ran again to continue a pending record.
+  int entries = 0;               ///< First entries of `ops` and `ref` operations.
+  int copies = 0;                ///< Calls of `val`'s copy.
 };
 
 /// Runs a script at a JIT threshold, with the types installed.
@@ -1071,12 +1108,19 @@ Result go(Scenario sc, long threshold) {
   sc.after = [&](Context & c) {
     r.pending_depth = gltang_vm_test_pending_depth(c.execution);
     gltang_vm_test_request_counts(c.execution, &r.nested, &r.suspended);
+    r.replayed_copies = gltang_vm_test_replayed_copies(c.execution);
     if (after) {
       after(c);
     }
   };
+  const std::string source = sc.source;
   r.out = run(sc, threshold);
   r.log = types.log;
+  r.entries = types.fx_req.entries + types.fx_ref.entries;
+  r.copies = types.val_user.copies;
+  // No instruction copies a value before a step that can suspend, so an instruction that runs again to continue a
+  // pending record never calls a type's `copy` a second time (design.md, "Value types"). Every scenario checks it.
+  EXPECT_EQ(r.replayed_copies, 0u) << source;
   return r;
 }
 
@@ -1409,6 +1453,12 @@ const OpProgram kOps[] = {
   {"index_get", "x[3]"}, {"index_set", "x[3] = 9"}, {"slice", "x[1:2:3]"}, {"call", "x(1, 2)"},
   {"cast int", "x as int"}, {"cast float", "x as float"}, {"cast string", "x as string"},
   {"iterator", "r = 0; for (e : x) { r = r + e; } r"}, {"print", "print(x); 1"}, {"compound add", "x += 1; x"},
+  // A value-type instance as an operand the operation stores or passes: the copies must not repeat on resume.
+  {"attribute_set a value", "v = t.val(); x.name = v"}, {"index_set a value", "v = t.val(); x[3] = v"},
+  {"index_get a value", "v = t.val(); x[v]"}, {"call with values", "v = t.val(); x(v, v)"},
+  {"add a value", "v = t.val(); x + v"}, {"add reflected over a value", "v = t.val(); v + x"},
+  {"equal a value", "v = t.val(); x == v"}, {"compound add a value", "v = t.val(); x += v; 1"},
+  {"stored around a request", "v = t.val(); a = [v]; a[0] = x + 1; b = [v, a[0]]; b[1]"},
 };
 
 }  // namespace
@@ -1424,6 +1474,10 @@ TEST(Reentry, EveryEligibleOperationGivesTheSameAnswerAsTheOperationAnsweredWith
       EXPECT_EQ(a.out.raw, b.out.raw) << p.name << " mode " << mode;
       EXPECT_EQ(a.out.result, b.out.result) << p.name << " mode " << mode;
       EXPECT_EQ(a.out.errors, b.out.errors) << p.name << " mode " << mode;
+      // Every host hook runs once per logical operation: the request asks no more operations, and makes no more
+      // copies, than the answer made without one.
+      EXPECT_EQ(a.entries, b.entries) << p.name << " mode " << mode;
+      EXPECT_EQ(a.copies, b.copies) << p.name << " mode " << mode;
       EXPECT_EQ(a.pending_depth, 0u) << p.name << " mode " << mode;
       EXPECT_EQ(a.nested, 0u) << p.name << " mode " << mode << ": an instruction site runs nothing nested";
       EXPECT_EQ(a.out.native_depth, 0u);
@@ -1435,6 +1489,8 @@ TEST(Reentry, EveryEligibleOperationGivesTheSameAnswerAsTheOperationAnsweredWith
       EXPECT_EQ(j.out.raw, a.out.raw) << p.name << " mode " << mode << " (compiled)";
       EXPECT_EQ(j.out.result, a.out.result) << p.name << " mode " << mode << " (compiled)";
       EXPECT_EQ(j.out.errors, a.out.errors) << p.name << " mode " << mode << " (compiled)";
+      EXPECT_EQ(j.entries, a.entries) << p.name << " mode " << mode << " (compiled)";
+      EXPECT_EQ(j.copies, a.copies) << p.name << " mode " << mode << " (compiled)";
       // No exit of a new kind: every exit compiled code took is one the statistics already classify (the invariant
       // execution.h states for a run with no rebuild failure), and no hook was handed what it refuses.
       const GLTANG_JitStats & st = j.out.stats;

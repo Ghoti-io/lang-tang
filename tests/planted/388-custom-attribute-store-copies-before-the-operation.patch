@@ -1,0 +1,21 @@
+# 388 custom attribute store copies before the operation
+# defect: a custom container's attribute store copies the value before its type is asked, so a replay copies again
+# caught by: testCustom_reentry (the every-operation test: replayed copies and copy counts)
+#
+--- a/src/vm/ops.c
++++ b/src/vm/ops.c
+@@ -989,6 +989,14 @@
+     case GLTANG_KIND_CUSTOM:  // in the default arm, so the switch is the one it was
+     default:
+       if (gltang_v_is_custom(container)) {
++        size_t planted = gltang_vm_temp_mark(exec);
++        if (gltang_vm_temp_push(exec, container) && gltang_vm_temp_push(exec, name) && gltang_vm_temp_push(exec, v)) {
++          (void)stored_value(exec, v, adopt);
++          container = gltang_vm_temp_at(exec, planted);
++          name = gltang_vm_temp_at(exec, planted + 1u);
++          v = gltang_vm_temp_at(exec, planted + 2u);
++        }
++        gltang_vm_temp_release(exec, planted);
+         return gltang_vm_custom_set_attr(exec, container, name, v);
+       }
+       return MAKE_ERROR(GLTANG_ERROR_NOT_SUPPORTED);

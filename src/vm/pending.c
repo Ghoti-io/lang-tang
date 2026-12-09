@@ -173,6 +173,11 @@ void gltang_vm_test_fail_pending_at(GLTANG_Execution * execution, uint32_t at) {
   }
 }
 
+uint64_t gltang_vm_test_replayed_copies(const GLTANG_Execution * execution) {
+  const GLTANG_HandleState * hs = execution ? execution->handles : NULL;
+  return hs ? hs->replayed_copies : 0;
+}
+
 void gltang_vm_test_request_counts(const GLTANG_Execution * execution, uint64_t * nested, uint64_t * suspended) {
   const GLTANG_HandleState * hs = execution ? execution->handles : NULL;
   if (nested) {

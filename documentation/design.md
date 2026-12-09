@@ -1445,11 +1445,20 @@ a GC point. A copy that fails with an error of its own (the type's `copy` answer
 is the store's value in Tang, as a failed container copy is; through the handle API nothing is stored, the error
 becomes the callback's answer and the call answers `GLTANG_ERR_LIMIT` (which also changed, for the better, what a
 container past the depth limit did there: it used to be stored as its error). Registration refuses a `copy` on a reference type and a value type with a finalizer and no `copy`
-(the default copy would duplicate a host resource the bytes name, and the finalizer would release it twice); a
-`copy` that declines gets the default copy all the same, which is the host's choice to make. Two consequences
+(the default copy would duplicate a host resource the bytes name, and the finalizer would release it twice), and a
+`copy` that declines on a type with a finalizer is `Host function failed` for the same reason: a decline is that
+default copy. (It used to get the default copy all the same, which reopened the double release the registration
+rule closes.) On a value type with no finalizer a decline makes the default copy. Two consequences
 worth knowing: an operation's answer is stored as it is (the compiler takes an operator's value to be new and
-emits no `ADOPT` for it), so a value type's operations answer new instances; and when an instruction runs again
-to continue a pending record, a store it repeats copies again, calling `copy` again.
+emits no `ADOPT` for it), so a value type's operations answer new instances; and `copy` runs once per store even
+when the instruction runs again to continue a pending record. No instruction copies before a step that can
+suspend: `ADOPT` is an instruction of its own, an array's or a map's store calls no hook after its copy, a
+concatenation and a slice ask no type, and a custom container's store hands the value to the type uncopied (a
+copy the type makes through the handle API is made in its first entry, which a continuation does not repeat). The
+same holds for every other host hook, since the steps before a record's are skipped on the replay. The re-entry
+tests check both for every eligible operation with a value-type operand (the hook entries and the `copy` calls of
+a run that asks equal those of the run that answers directly, and an execution counts any `copy` made while an
+instruction runs again, which must be none).
 
 **Identity.** An instance's identity is runtime-heap's stable ID (AD-12): `gltang_handle_custom_id` is
 `grheap_id_of` (an ID from 1, issued on first request, never reused, held weakly), `identity_hash` is

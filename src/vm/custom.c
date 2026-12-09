@@ -1148,6 +1148,10 @@ GLTANG_Value gltang_vm_custom_host_copy(GLTANG_Execution * exec, GLTANG_Value v,
     *declined = true;
     return GLTANG_V_NULL;
   }
+  if (__builtin_expect(exec->resume_active, 0) && exec->handles) {
+    // No instruction copies before a step that can suspend, so this is never reached; the tests read the count.
+    ++exec->handles->replayed_copies;
+  }
   // `v` is held here as well as by the bracket's segment, so that it can be compared with the answer afterwards.
   size_t mark = gltang_vm_temp_mark(exec);
   if (!gltang_vm_temp_push(exec, v)) {
@@ -1162,6 +1166,13 @@ GLTANG_Value gltang_vm_custom_host_copy(GLTANG_Execution * exec, GLTANG_Value v,
   GLTANG_Value r = bracket_once(exec, &oc, args, declined);
   GLTANG_Value self = gltang_vm_temp_at(exec, mark);
   gltang_vm_temp_release(exec, mark);
+  if (*declined && type->finalizable) {
+    // A type with a finalizer has a `copy` because the default copy would duplicate the host resource its bytes name
+    // and the finalizer would release it twice (registration refuses one without). A decline is that same default
+    // copy, so it is refused here too.
+    *declined = false;
+    return MAKE_ERROR(GLTANG_ERROR_HOST_FAILED);
+  }
   if (*declined || errored || r == GLTANG_V_UNWIND) {
     return r;
   }

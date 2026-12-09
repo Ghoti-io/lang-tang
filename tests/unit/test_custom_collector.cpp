@@ -10,6 +10,8 @@
 //   point  a value type with no `copy`: slots 0 and 1 strong, 2 weak; eight bytes.
 //   vcopy  a value type with a `copy` and a finalizer: one slot, eight bytes. What its
 //          `copy` answers is set by the test (Probe::copy_mode).
+//   dcopy  vcopy's `copy` on a value type with no finalizer, so that a decline (copy_mode 4) can be
+//          the default copy; the other modes answer vcopy's instances.
 //   plain  declares nothing of this story: two slots, eight bytes.
 //   bare   one slot and no raw bytes.
 //   bigv   a value type: one slot and 64 KiB of raw bytes, so that its copy needs memory of its own.
@@ -53,6 +55,7 @@ struct Probe {
   const GLTANG_Type * point = nullptr;
   const GLTANG_Type * vcopy = nullptr;
   const GLTANG_Type * plain = nullptr;
+  const GLTANG_Type * dcopy = nullptr;
   const GLTANG_Type * bare = nullptr;
   const GLTANG_Type * bigv = nullptr;
   const GLTANG_Type * wide = nullptr;
@@ -168,6 +171,10 @@ Probe::Probe() {
   c.copy = vcopy_copy;
   c.finalizer = finalize;
   EXPECT_EQ(gltang_type_registry_add(registry, &c, &vcopy), GLTANG_OK);
+  GLTANG_TypeDescriptor dc = c;
+  dc.name = "dcopy";
+  dc.finalizer = nullptr;
+  EXPECT_EQ(gltang_type_registry_add(registry, &dc, &dcopy), GLTANG_OK);
   GLTANG_TypeDescriptor n = GLTANG_TYPE_DESCRIPTOR_INIT;
   n.name = "plain";
   n.slot_count = 2;
@@ -224,6 +231,7 @@ bool n_node(GLTANG_NativeCall * call, void * u) { return make_tagged(call, probe
 bool n_res(GLTANG_NativeCall * call, void * u) { return make_tagged(call, probe_of(u)->res); }
 bool n_point(GLTANG_NativeCall * call, void * u) { return make_tagged(call, probe_of(u)->point); }
 bool n_vcopy(GLTANG_NativeCall * call, void * u) { return make_tagged(call, probe_of(u)->vcopy); }
+bool n_dcopy(GLTANG_NativeCall * call, void * u) { return make_tagged(call, probe_of(u)->dcopy); }
 bool n_plain(GLTANG_NativeCall * call, void * u) { return make_tagged(call, probe_of(u)->plain); }
 bool n_bigv(GLTANG_NativeCall * call, void * u) { return make_tagged(call, probe_of(u)->bigv); }
 bool n_wide(GLTANG_NativeCall * call, void * u) {
@@ -671,7 +679,7 @@ Out run(const std::string & source, Probe & probe, const Config & config = Confi
     GLTANG_Library * c = nullptr;
     EXPECT_EQ(gltang_library_create("c", &c), GLTANG_OK);
     struct { const char * name; GLTANG_NativeFn fn; } natives[] = {
-      {"node", n_node}, {"res", n_res}, {"point", n_point}, {"vcopy", n_vcopy}, {"plain", n_plain}, {"bare", n_bare}, {"bigv", n_bigv}, {"wide", n_wide}, {"nulls", n_nulls},
+      {"node", n_node}, {"res", n_res}, {"point", n_point}, {"vcopy", n_vcopy}, {"dcopy", n_dcopy}, {"plain", n_plain}, {"bare", n_bare}, {"bigv", n_bigv}, {"wide", n_wide}, {"nulls", n_nulls},
       {"push", n_push}, {"mset", n_mset}, {"setonly", n_setonly}, {"refusedalloc", n_refusedalloc}, {"addr", n_addr},
       {"failmake", n_failmake}, {"set", n_set}, {"setinner", n_setinner}, {"get", n_get}, {"cleared", n_cleared}, {"tag", n_tag},
       {"settag", n_settag}, {"mark", n_mark}, {"marked", n_marked}, {"collect", n_collect}, {"finals", n_finals},
@@ -1406,7 +1414,6 @@ TEST(ValueTypes, ATypesCopyIsTheStoredValueAndAWrongAnswerIsHostFunctionFailed) 
   };
   const Row rows[] = {
     {0, "[1042, 42, false]"},
-    {4, "[42, 42, false]"},   // a decline: the default copy
   };
   for (const Row & row : rows) {
     Probe probe;
@@ -1416,17 +1423,31 @@ TEST(ValueTypes, ATypesCopyIsTheStoredValueAndAWrongAnswerIsHostFunctionFailed) 
     EXPECT_EQ(o.described, row.expected) << "mode " << row.mode;
     EXPECT_EQ(probe.copy_calls, 1);
   }
-  for (int mode : {1, 2, 3}) {
+  // 4 is a decline, which on a type with a finalizer would be the default copy the finalizer then releases twice.
+  for (int mode : {1, 2, 3, 4}) {
     Probe probe;
     probe.copy_mode = mode;
     Out o = run(USE "m = c.vcopy(42); a = [m]; a[0];", probe);
     ASSERT_TRUE(o.finished) << o.described;
     EXPECT_EQ(o.described, mode == 3 ? "Error: Divide by zero" : "Error: Host function failed") << "mode " << mode;
+    EXPECT_EQ(probe.copy_calls, 1) << "mode " << mode;
   }
 }
 
+TEST(ValueTypes, ADeclinedCopyIsTheDefaultCopyOnlyForATypeWithNoFinalizer) {
+  // The control for the decline above: on dcopy, which has the same `copy` and no finalizer, a decline is the default
+  // copy (the bytes copied, another instance).
+  Probe probe;
+  probe.copy_mode = 4;
+  Out o = run(USE "m = c.dcopy(42); a = [m]; [c.tag(a[0]), c.tag(m), c.same(a[0], m)];", probe);
+  ASSERT_TRUE(o.finished) << o.described;
+  EXPECT_EQ(o.described, "[42, 42, false]");
+  EXPECT_EQ(probe.copy_calls, 1);
+  EXPECT_TRUE(probe.final_tags.empty()) << "dcopy has no finalizer";
+}
+
 TEST(ValueTypes, AFailedCopyThroughTheHandleAPIStoresNothingAndIsTheCallsAnswer) {
-  // vcopy's `copy` answers `self`, another type's instance, or an error: a slot set, an array push and a map set of
+  // vcopy's `copy` answers `self`, another type's instance or an error, or declines on a type with a finalizer: a slot set, an array push and a map set of
   // the instance each refuse with GLTANG_ERR_LIMIT and store nothing, and a callback that answers nothing of its own
   // after one answers the copy's error.
   const std::string limit = std::to_string(static_cast<int>(GLTANG_ERR_LIMIT));
@@ -1434,7 +1455,8 @@ TEST(ValueTypes, AFailedCopyThroughTheHandleAPIStoresNothingAndIsTheCallsAnswer)
     int mode;
     const char * error;
   };
-  const Row rows[] = {{1, "Error: Host function failed"}, {2, "Error: Host function failed"}, {3, "Error: Divide by zero"}};
+  const Row rows[] = {{1, "Error: Host function failed"}, {2, "Error: Host function failed"}, {3, "Error: Divide by zero"},
+                      {4, "Error: Host function failed"}};
   for (const Row & row : rows) {
     Probe probe;
     probe.copy_mode = row.mode;

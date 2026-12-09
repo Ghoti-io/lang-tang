@@ -104,9 +104,9 @@
  * container copy is; through the handle API nothing is stored and the call's
  * answer becomes that error (handle.h). A value type with a finalizer must implement `copy`
  * (the default copy would duplicate a host resource its bytes name, and the
- * finalizer would release it twice); when that `copy` declines, the default copy
- * is made all the same, so a `copy` declines only for an instance whose bytes
- * name nothing.
+ * finalizer would release it twice), and a decline from that `copy` is
+ * `Host function failed` for the same reason. On a value type with no
+ * finalizer a decline makes the default copy.
  *
  * **The descriptor** (::GLTANG_TypeDescriptor) says what a type is: its name
  * and version, its slot and byte counts, whether it is thread-safe, a `user`
@@ -535,7 +535,8 @@ typedef GLTANG_OpStatus (*GLTANG_HostAttributeFn)(GLTANG_NativeCall * call,
  * @brief The copy of an instance of a value type: the answer is an instance of
  *   the same type other than `self` (normally one the callback made, the type
  *   being responsible for its being a copy), which is stored in place of
- *   `self`. A decline makes the default copy. An answer that is not an
+ *   `self`. A decline makes the default copy, except on a type with a
+ *   finalizer, where it is `Host function failed`. An answer that is not an
  *   instance of the type, or that is `self`, is `Host function failed`. It
  *   cannot ask for a guest call.
  */

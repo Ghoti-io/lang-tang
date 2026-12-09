@@ -1,0 +1,15 @@
+# 387 declined copy of a finalizable type is the default copy
+# defect: a value type with a finalizer whose copy declines gets the default copy, which the finalizer then releases twice
+# caught by: testCustom_collector (ValueTypes.ATypesCopyIsTheStoredValue... and the handle API's failed-copy test)
+#
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -1166,7 +1166,7 @@
+   GLTANG_Value r = bracket_once(exec, &oc, args, declined);
+   GLTANG_Value self = gltang_vm_temp_at(exec, mark);
+   gltang_vm_temp_release(exec, mark);
+-  if (*declined && type->finalizable) {
++  if (*declined && type->finalizable && false) {
+     // A type with a finalizer has a `copy` because the default copy would duplicate the host resource its bytes name
+     // and the finalizer would release it twice (registration refuses one without). A decline is that same default
+     // copy, so it is refused here too.
