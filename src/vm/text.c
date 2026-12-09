@@ -536,6 +536,11 @@ static void unhold(const Held * h) {
  * to the default text. A failing answer is GLTANG_ST_ERROR with the error in
  * `handles->render_failure`, and nothing partial is appended by this value.
  */
+// The leaves of gltang_vm_render below are kept out of line, as render_number is: a buffer or a
+// call's locals inlined into the recursive frame is paid at every level of a nest.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static GLTANG_Status render_custom(GLTANG_Sink * sink, GLTANG_Value v, GLTANG_RenderMode mode, bool * rendered) {
   GLTANG_Execution * exec = sink->exec;
   bool declined;
@@ -572,6 +577,32 @@ static GLTANG_Status render_custom(GLTANG_Sink * sink, GLTANG_Value v, GLTANG_Re
  * A debugger's view of an instance: its type's name, then the text of the type's `inspect` over the raw bytes, or its
  * slots as elements (a weak slot as its target, null once cleared). Plain C: no host callback, no allocation.
  */
+/** A function's text: its parameter count, `Function(0)` for a template, `Function(native)` for a host's. Out of line (see render_number). */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static GLTANG_Status render_function(GLTANG_Sink * sink, GLTANG_Value v) {
+  char name[48];
+  if (gltang_v_is_function(v)) {
+    uint64_t index = gltang_v_function_index(v);
+    unsigned parameters = 0;
+    const GLTANG_Program * program = sink->exec && sink->exec->act ? gltang_exec_current_program(sink->exec) : NULL;
+    if (program && index < program->function_count) {
+      parameters = program->functions[index].parameter_count;
+    }
+    snprintf(name, sizeof(name), "Function(%u)", parameters);
+  }
+  else {
+    // A template takes no arguments; a host function's count is its own.
+    snprintf(name, sizeof(name), "%s", gltang_object_kind(v) == GLTANG_OBJ_TEMPLATE ? "Function(0)" : "Function(native)");
+  }
+  return text(sink, name);
+}
+
+/* Out of line, for its GLTANG_INSPECT_MAX buffer (see render_number). */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static GLTANG_Status render_inspected(GLTANG_Sink * sink, GLTANG_Value v, int depth, bool * too_deep) {
   GLTANG_CustomObject * custom = gltang_vm_custom(v);
   const GLTANG_Type * type = custom->type;
@@ -682,21 +713,7 @@ GLTANG_Status gltang_vm_render(GLTANG_Sink * sink, GLTANG_Value v, GLTANG_Render
       if (mode == GLTANG_RENDER_PRINT) {
         return GLTANG_ST_OK;
       }
-      char name[48];
-      if (gltang_v_is_function(v)) {
-        uint64_t index = gltang_v_function_index(v);
-        unsigned parameters = 0;
-        const GLTANG_Program * program = sink->exec && sink->exec->act ? gltang_exec_current_program(sink->exec) : NULL;
-        if (program && index < program->function_count) {
-          parameters = program->functions[index].parameter_count;
-        }
-        snprintf(name, sizeof(name), "Function(%u)", parameters);
-      }
-      else {
-        // A template takes no arguments; a host function's count is its own.
-        snprintf(name, sizeof(name), "%s", gltang_object_kind(v) == GLTANG_OBJ_TEMPLATE ? "Function(0)" : "Function(native)");
-      }
-      return text(sink, name);
+      return render_function(sink, v);
     }
     case GLTANG_KIND_LIBRARY: {
       if (mode == GLTANG_RENDER_PRINT) {
