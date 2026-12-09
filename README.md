@@ -135,11 +135,13 @@ refuse to build, by name, rather than build without `--dap`. `make test` is not
 available that way: its gates (`check-edges`, `examples`, `cli-test`) need the two
 programs. It also
 needs `bison` (3.8.2 or later) and `flex` to generate the parser and scanner.
-Build the suite first from the workspace root (`./bootstrap.sh`), then:
+Build and install the libraries it depends on first, into a prefix of your
+choosing: `install.sh` in https://github.com/Ghoti-io/suite does that for the
+whole suite. Then, in this checkout:
 
 ```bash
-export PKG_CONFIG_PATH="$PWD/.local/share/pkgconfig"
-make -C libs/lang-tang test PREFIX="$PWD/.local"
+export PKG_CONFIG_PATH="$PREFIX/share/pkgconfig"
+make test PREFIX="$PREFIX"
 ```
 
 `make test` also needs ctang installed (`ghoti.io-tang-0`): the oracle
