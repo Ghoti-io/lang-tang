@@ -1,0 +1,17 @@
+# 409 a request leaves after its operation
+# defect: the thunks answer a host callback's request without runtime-jit's GRJIT_NATIVE_BEFORE, so
+#   compiled code leaves after the call, as for any other status, with the unwind marker as the
+#   operation's value, and the interpreter goes on past the operation
+# caught by: the requests of the custom-type corpus (testJit_custom)
+#
+--- a/src/jit/natives.c
++++ b/src/jit/natives.c
+@@ -204,7 +204,7 @@
+     result.status = GRJIT_NATIVE_OK;
+   }
+   else if (exec->request_made) {
+-    result.status = GLTANG_JIT_STATUS_REQUEST;
++    result.status = GLTANG_JIT_STATUS_REQUEST & ~GRJIT_NATIVE_BEFORE;  /* planted: after the call */
+   }
+   else {
+     result.status = GRJIT_NATIVE_UNWIND;

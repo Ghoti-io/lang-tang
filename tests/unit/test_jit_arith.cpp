@@ -605,12 +605,13 @@ TEST(JitArith, AFunctionWithNoLoopWhoseEveryPathEndsInAComputedFloatIsDeclinedAt
 TEST(JitArith, AFunctionWithARealExitOnOnePathBesideAFloatReturnOnTheOtherIsCompiledNotDeclinedAndItsRealExitsStillReachTheLimit) {
   GLTANG_REQUIRE_JIT_BACKEND();
   // No loop, and one path ends at the designed exit (the return of a raw float); the other ends at an instruction
-  // compiled code does not do (a loop over an array: `ITER_INIT`; the array literal itself was the exit until
-  // spec-template-compiled story 4 compiled it), which is a real exit. Only a function whose every path is the designed one
-  // is declined, so this one is compiled and entered; its real exits count, and the eighth lets it go, while its
-  // designed exits before that did not count.
+  // compiled code does not do (an index store into an array literal, store_into_literal: it was a loop over an
+  // array, `ITER_INIT`, until spec-tang-host-extensibility story 10 compiled iteration, and the array literal
+  // itself until spec-template-compiled story 4 compiled it), which is a real exit. Only a function whose every
+  // path is the designed one is declined, so this one is compiled and entered; its real exits count, and the
+  // eighth lets it go, while its designed exits before that did not count.
   Scenario sc = scenario(
-      "function f(c, a) { x = a * 1.5; if (c) { return x; } y = [1, 2]; for (q : y) { } return y[0]; }\n"
+      "function f(c, a) { x = a * 1.5; if (c) { return x; } y = [1, 2]; [y][0] = y; return y[0]; }\n"
       "k = 0; while (k < 12) { print(f(true, k)); print(f(false, k)); k += 1; }\n");
   Outcome plain, jit;
   expect_same_compiled(sc, &plain, &jit);

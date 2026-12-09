@@ -7,7 +7,7 @@
 #
 --- a/src/jit/natives.c
 +++ b/src/jit/natives.c
-@@ -312,9 +312,7 @@
+@@ -502,9 +502,7 @@
    // A cast to string renders its operand, paced by the bytes it renders (gltang_vm_to_string),
    // so it polls inside, at the `CAST`; the other casts neither poll nor stand, on either tier.
    // The cast of a host-defined value runs its type's callback, which may poll too.
@@ -15,6 +15,6 @@
 -    exec->standing = true;
 -  }
 +  /* planted: the cast to string does not stand */
-   GLTANG_Value result = gltang_vm_op_cast(exec, value, (GLTANG_Cast_Type)type);
-   exec->standing = false;
-   return finished(exec, result, false);
+   const bool custom = gltang_v_is_custom(value);
+   // Every instance's cast is gltang_vm_op_custom_cast (gltang_vm_op_cast tests the kind, which is custom
+   // whatever the instance's flags): a hit calls it directly. The target is part of the entry.

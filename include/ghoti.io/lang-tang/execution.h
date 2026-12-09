@@ -346,6 +346,13 @@ typedef struct GLTANG_JitStats {
   // A raw float's text (spec-template-compiled story 4g): its print, its `+` with a string and its
   // cast to string, made from compiled code given the double, with no exit to box it.
   uint64_t raw_float_texts;     ///< Those operations made from compiled code (each also counted in `output_calls` or `value_calls`, and a print done by its fast path in `fast_prints`).
+  // Host-defined values in compiled code (spec-tang-host-extensibility story 10).
+  uint64_t custom_calls;        ///< Operations on a host-defined value made from compiled code through a helper (each a host callback's dispatch, also counted in `value_calls` or `output_calls`).
+  uint64_t request_leaves;      ///< Leaves from compiled code because a host callback inside an operation asked for a guest call: in the state before the operation, which the interpreter then starts and runs again. Designed, so not in `deopts` and never toward a discard limit.
+  uint64_t helper_float_boxes;  ///< Floats compiled code held raw that a helper boxed, to give them to a host-defined value's operator beside them.
+  uint64_t float_result_leaves; ///< Leaves from compiled code after an operation on a host-defined value whose result compiled code holds raw (a float operation, a cast to float) answered something other than a float, which the interpreter then goes on with. Designed, so not in `deopts` and never toward a discard limit.
+  uint64_t ic_hits;             ///< Operations on a host-defined value from compiled code whose site's inline cache held their operand types: the type's dispatch was called directly.
+  uint64_t ic_misses;           ///< Those whose site's cache did not (its first run, or other types since): the generic operation ran, and the entry was filled from it.
 } GLTANG_JitStats;
 
 /**

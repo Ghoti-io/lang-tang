@@ -437,7 +437,10 @@ TEST(NativeCalls, ANativeDepthBudgetSweptFromOneUpRefusesTheSameReentryAtTheSame
   EXPECT_EQ(refused_compiled, 0u);
 }
 
-TEST(NativeCalls, AResumableNativeIsReachedOnlyThroughAnExitAndTheInterpreterRunsAndResumesIt) {
+TEST(NativeCalls, AResumableNativeIsCalledFromCompiledCodeAndItsRequestLeavesBeforeTheCallForTheInterpreter) {
+  // Until spec-tang-host-extensibility story 10 the call of a resumable native was an exit. It is now made from
+  // compiled code (the value-call thunk); its request for a guest call is a designed leave before the call,
+  // and the interpreter starts the request and resumes the native from its pending record.
   GLTANG_REQUIRE_JIT_BACKEND();
   Scenario sc = native_scenario(
       "function g() { k = 0; while (k < 5) { k = k + 1; } return k + 2; }\n"
@@ -446,8 +449,9 @@ TEST(NativeCalls, AResumableNativeIsReachedOnlyThroughAnExitAndTheInterpreterRun
   Outcome plain, jit;
   expect_same(sc, &plain, &jit);
   EXPECT_EQ(jit.raw, "2121");
-  EXPECT_EQ(jit.stats.native_calls, 0u) << "compiled code never enters a resumable native";
-  EXPECT_GE(jit.stats.deopts, 2u) << "the call is an exit";
+  EXPECT_EQ(jit.stats.native_calls, 2u) << "each call of the resumable native was made from compiled code";
+  EXPECT_EQ(jit.stats.request_leaves, 2u) << "each asked for its guest call, a leave before the call";
+  EXPECT_EQ(jit.stats.deopts, 0u) << "neither leave is an exit";
 }
 
 TEST(NativeCalls, AResumableNativePausedInsideTheGuestCodeItAsksForResumesToTheUninterruptedOutput) {
@@ -463,7 +467,10 @@ TEST(NativeCalls, AResumableNativePausedInsideTheGuestCodeItAsksForResumesToTheU
     expect_same(sc, &plain, &jit);
     EXPECT_EQ(jit.raw, "2121") << "resumed after every " << step << " units of fuel";
     EXPECT_GE(jit.pauses.size(), 3u);
-    EXPECT_EQ(jit.stats.native_calls, 0u);
+    // A compiled call of the native leaves before it for its request; a pause can also fall before tier-up,
+    // where the interpreter makes the call. Either way the request leave is the only way out of compiled code.
+    EXPECT_EQ(jit.stats.request_leaves, jit.stats.native_calls) << "resumed after every " << step << " units of fuel";
+    EXPECT_EQ(jit.stats.deopts, 0u) << "resumed after every " << step << " units of fuel";
     if (HasFailure()) {
       return;
     }

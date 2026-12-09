@@ -6,9 +6,9 @@
 #
 --- a/src/jit/build.c
 +++ b/src/jit/build.c
-@@ -1516,6 +1516,10 @@
-         // A float operation: both operands become doubles (an integer by `(double)`, in the
-         // order they stand), every guard runs, and only then is the result written to its slot.
+@@ -3082,6 +3082,10 @@
+           begin_slow_path(c, &slow);
+         }
          GRJIT_VReg fa = float_operand(c, i, d, d - 2u, c->tmp_f[0]);
 +        if (c->sk[d - 2u] == KIND_F64) {
 +          /* planted: the result slot is written before the second operand's guard */

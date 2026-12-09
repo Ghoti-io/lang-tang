@@ -5,10 +5,10 @@
 #
 --- a/src/jit/natives.c
 +++ b/src/jit/natives.c
-@@ -304,7 +304,7 @@
+@@ -497,7 +497,7 @@
+ // the interpreter's own function, as above.
  
- static GRJIT_NativeResult thunk_cast(void * context, uint64_t execution, uint64_t value, uint64_t type) {
-   GLTANG_Execution * exec = execution_from(context, execution);
+ static GRJIT_NativeResult cast(GLTANG_Execution * exec, uint64_t value, uint64_t type) {
 -  exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_CAST];
 +  /* planted: no fuel */
    ++exec->jit_stats.value_calls;

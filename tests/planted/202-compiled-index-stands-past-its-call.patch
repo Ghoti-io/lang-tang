@@ -8,12 +8,12 @@
 #
 --- a/src/jit/natives.c
 +++ b/src/jit/natives.c
-@@ -253,7 +253,7 @@
-   // A string's grapheme is a substring, paced by its bytes.
-   exec->standing = true;
-   GLTANG_Value result = gltang_vm_op_index(exec, container, index);
+@@ -444,7 +444,7 @@
+   }
+   exec->suspend_mode = 1;
+   GLTANG_Value result = hit ? gltang_vm_custom_index(exec, container, index) : gltang_vm_op_index(exec, container, index);
 -  exec->standing = false;
 +  /* planted: the index still stands after its call */
-   return finished(exec, result, false);
+   return answered(exec, result);
  }
  

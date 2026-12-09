@@ -7,12 +7,12 @@
 #
 --- a/src/jit/build.c
 +++ b/src/jit/build.c
-@@ -471,7 +471,7 @@
+@@ -491,7 +491,7 @@
      // emit_print_float), where natives can be called: one implementation of its text and no box.
      // Where they cannot, it is boxed by the exit and printed by the interpreter.
      case GLTANG_OP_PRINT:
 -      return d >= 1 && c->sk[d - 1] == KIND_F64 && !c->natives_on;
 +      return d >= 1 && c->sk[d - 1] == KIND_F64;  /* planted: a box exit wherever natives are */
-     // `%` is integers only: with a raw operand the interpreter reports "not supported".
-     case GLTANG_OP_MOD:
-       return d >= 2 && (c->sk[d - 2] == KIND_F64 || c->sk[d - 1] == KIND_F64);
+     // `%` is integers only: with a raw operand the interpreter reports "not supported". Where
+     // natives can be called and one operand is a value word, that operand may be a host-defined
+     // value, whose type has the answer: compiled (emit_raw_mod), it goes to the type through the raw

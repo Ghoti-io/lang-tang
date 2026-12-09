@@ -6,13 +6,12 @@
 #
 --- a/src/jit/natives.c
 +++ b/src/jit/natives.c
-@@ -268,8 +268,7 @@
-   GLTANG_Execution * exec = execution_from(context, execution);
-   exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_INDEX];
+@@ -435,7 +435,7 @@
    ++exec->jit_stats.value_calls;
--  // A string's grapheme is a substring, paced by its bytes.
+   // A string's grapheme is a substring, paced by its bytes. The interpreter's `INDEX` runs with the
+   // suspend mode whatever its operands.
 -  exec->standing = true;
 +  /* planted: the index does not stand */
-   GLTANG_Value result = gltang_vm_op_index(exec, container, index);
-   exec->standing = false;
-   return finished(exec, result, false);
+   // Any index of an instance is its type's (gltang_vm_op_index's custom arm): a hit calls it directly.
+   bool hit = false;
+   if (gltang_v_is_custom(container)) {

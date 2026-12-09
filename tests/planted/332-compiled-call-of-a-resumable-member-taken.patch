@@ -1,10 +1,12 @@
-# 332 compiled code calls a resumable native
-# defect: the exit at a resumable member is lost (at the member and at the callee guard), so the native is entered from compiled code with no instruction to suspend at
-# caught by: the resumable-native-is-an-exit test (testNative_calls)
+# 332 compiled code calls a resumable native as a library native
+# defect: a resumable member is taken as a library call site (static_member, and the callee guard), so
+#   compiled code calls it through the library-call thunk, whose guest-call request runs as a nested
+#   activation, instead of through the value-call thunk, whose request leaves before the call
+# caught by: the resumable native called from compiled code, whose requests are leaves (testNative_calls)
 #
 --- a/src/jit/build.c
 +++ b/src/jit/build.c
-@@ -930,7 +930,7 @@
+@@ -975,7 +975,7 @@
      return NULL;
    }
    const GLTANG_LibraryMember * member = static_member(c, producer, 0);
@@ -12,10 +14,10 @@
 +  return member && member->kind == GLTANG_MEMBER_NATIVE ? member : NULL;
  }
  
- /** Marks the instructions a jump lands on. The one two-word instruction is skipped over. */
+ /**
 --- a/src/jit/helpers.c
 +++ b/src/jit/helpers.c
-@@ -167,7 +167,7 @@
+@@ -183,7 +183,7 @@
      return 0;
    }
    const GLTANG_NativeObject * native = gltang_object(callee);

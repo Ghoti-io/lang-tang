@@ -317,6 +317,15 @@ static uint32_t hook_deopt(void * context, uint64_t cause) {
         if (native_status == GRJIT_NATIVE_UNWIND) {
           ++exec->jit_stats.native_status_unwinds;
         }
+        else if (native_status == GLTANG_JIT_STATUS_REQUEST) {
+          // A host callback asked for a guest call: the leave is in the state before the operation
+          // (runtime-jit's GRJIT_NATIVE_BEFORE), designed, and counted on its own.
+          ++exec->jit_stats.request_leaves;
+        }
+        else if (native_status == GLTANG_JIT_STATUS_NOT_FLOAT) {
+          // A host type's answer where compiled code holds a raw float: designed, counted on its own.
+          ++exec->jit_stats.float_result_leaves;
+        }
         else {
           ++exec->jit_stats.native_status_deopts;
         }
@@ -351,10 +360,9 @@ static uint32_t hook_deopt(void * context, uint64_t cause) {
             counts = true;
           }
           else if (jit->refusal == GLTANG_REFUSAL_OPERAND_GUARD) {
-            // A value operation's operand is a host-defined value, whose type's operation is a
-            // host callback that no compiled helper runs from inside compiled code yet
-            // (spec-tang-host-extensibility story 10 compiles that dispatch). A real exit, so
-            // it counts, as any guard does.
+            // An operation's inline guard failed and its operand was no host-defined value (which
+            // the helper would have taken to its type): the operation's ordinary guard exit, at
+            // the helper's site. A real exit, so it counts, as any guard does.
             counts = true;
           }
           else {

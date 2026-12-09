@@ -1,0 +1,19 @@
+# 176 the slow path of a compiled operation tests only its left operand for a host-defined value
+# defect: gltang_jit_any_custom (the one test of an operation's operands before its helper) tests the
+#   left operand and not the right, so `1 + m` with m a host-defined value is the guard exit instead of
+#   its type's reflected operation, made by the helper
+# caught by: the reflected-operator programs of the custom-type corpus, which leave compiled code at no
+#   operation on an instance (testJit_custom)
+#
+--- a/src/jit/helpers.c
++++ b/src/jit/helpers.c
+@@ -62,7 +62,8 @@
+ }
+ 
+ uint64_t gltang_jit_any_custom(uint64_t a, uint64_t b) {
+-  return gltang_v_is_custom(a) || gltang_v_is_custom(b);
++  (void)b;
++  return gltang_v_is_custom(a);  /* planted: the right operand is not tested */
+ }
+ 
+ uint64_t gltang_jit_iter_position(uint64_t iterator) {

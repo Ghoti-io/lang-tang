@@ -69,11 +69,146 @@ _Static_assert(GRJIT_NATIVE_DEOPT == GLTANG_NATIVE_STATUS_DEOPT, "the engine's s
 _Static_assert(GRJIT_NATIVE_UNWIND == GLTANG_NATIVE_STATUS_UNWIND, "the engine's statuses are runtime-jit's");
 _Static_assert(GLTANG_JIT_MAX_CALL_ARGS + 1u <= 16u, "a native call's callee and arguments must fit runtime-jit's native limit");
 
+// ---------------------------------------------------------------------------
+// The inline cache (story 10)
+// ---------------------------------------------------------------------------
+//
+// An operation on a host-defined value from compiled code reaches its type's dispatch through the
+// generic operation's routing (gltang_vm_op_binary and the others), which tests the operands' kinds
+// first. For each operation below, that routing sends every instance to one dispatch function,
+// whatever the operand's flags and whatever the other operands are (read from ops.c, and stated where
+// each is called): a binary operator with a custom operand to gltang_vm_custom_binary, `-x` to
+// gltang_vm_custom_neg, an index, store, slice, attribute or cast of an instance to its own. A hit
+// calls that function directly, with the site's constants the entry keeps (GLTANG_JitIc); a miss runs
+// the generic operation and fills the entry. So the two paths call the same dispatch with the same
+// arguments, and every answer, decline, reflection and default is the dispatch's own.
+//
+// Not cached: the truth of an instance, the call of one and iteration, whose thunks call the type's
+// dispatch directly already (there is no routing for a hit to skip); and `print`, whose instance is
+// one piece of a render that writes the output (gltang_vm_op_print), not one dispatch.
+
+/** The type of a host-defined value, its identity; NULL for any other value. */
+static inline const GLTANG_Type * type_of(GLTANG_Value v) {
+  return gltang_v_is_custom(v) ? gltang_vm_custom(v)->type : NULL;
+}
+
+/**
+ * The inline-cache entry of the site compiled code stored before this call (emit_site): the one at the
+ * instruction's offset in its function's table, made at the function's first miss. NULL when the cache
+ * is off or the table cannot be made: then the generic path runs and nothing is counted.
+ */
+static GLTANG_JitIc * site_entry(GLTANG_Execution * exec) {
+  GLTANG_Jit * jit = exec->jit;
+  if (!jit || jit->test_ic_off || !exec->act) {
+    return NULL;
+  }
+  const uint32_t program = exec->act->program_index;
+  if (program >= jit->program_capacity) {
+    return NULL;
+  }
+  GLTANG_JitProgram * p = &jit->programs[program];
+  if (!p->fns || exec->current_function >= p->count) {
+    return NULL;
+  }
+  GLTANG_JitFn * fn = &p->fns[exec->current_function];
+  if (!fn->ic) {
+    const uint32_t words = gltang_exec_current_program(exec)->functions[exec->current_function].code_count;
+    fn->ic = gcu_allocator_calloc(GLTANG_JIT_ALLOCATOR(exec), words ? words : 1u, sizeof(GLTANG_JitIc));
+    if (!fn->ic) {
+      return NULL;
+    }
+    fn->ic_count = words;
+  }
+  return exec->current_offset < fn->ic_count ? &fn->ic[exec->current_offset] : NULL;
+}
+
+/**
+ * Whether the site's entry holds `type` for the operation `opcode` (with `type_op`, a cast's target): a
+ * hit, counted. Otherwise the entry is filled for it, and the miss counted, and the caller runs the
+ * generic operation. False, uncounted, with the cache off. `type` is the instance's, never NULL.
+ */
+static bool site_hit(GLTANG_Execution * exec, uint8_t opcode, const GLTANG_Type * type, uint8_t type_op) {
+  GLTANG_JitIc * e = site_entry(exec);
+  if (!e) {
+    return false;
+  }
+  if ((e->flags & GLTANG_JIT_IC_VALID) && e->opcode == opcode && e->left == type && e->right == NULL && e->type_op == type_op) {
+    ++exec->jit_stats.ic_hits;
+    return true;
+  }
+  ++exec->jit_stats.ic_misses;
+  *e = (GLTANG_JitIc){type, NULL, opcode, type_op, GLTANG_JIT_IC_VALID};
+  return false;
+}
+
+/**
+ * A binary operator with a host-defined operand (gltang_vm_op_binary sends every such pair to
+ * gltang_vm_custom_binary: each built-in rule before that test needs both operands of a built-in kind,
+ * and `+`'s string rule sends an instance there too). The entry keeps both operands' types and the
+ * operator's site constants; a hit runs the dispatch after the point where it reads them.
+ */
+static GLTANG_Value custom_binary(GLTANG_Execution * exec, GLTANG_Opcode op, GLTANG_Value a, GLTANG_Value b) {
+  GLTANG_JitIc * e = site_entry(exec);
+  if (!e) {
+    return gltang_vm_op_binary(exec, op, a, b);
+  }
+  const GLTANG_Type * left = type_of(a);
+  const GLTANG_Type * right = type_of(b);
+  if ((e->flags & GLTANG_JIT_IC_VALID) && e->opcode == (uint8_t)op && e->left == left && e->right == right) {
+    ++exec->jit_stats.ic_hits;
+    return gltang_vm_custom_binary_resolved(exec, e->type_op, (e->flags & GLTANG_JIT_IC_ASSIGNMENT) != 0, a, b);
+  }
+  ++exec->jit_stats.ic_misses;
+  uint8_t type_op;
+  bool is_assignment;
+  if (gltang_vm_custom_binary_site(exec, op, &type_op, &is_assignment)) {
+    *e = (GLTANG_JitIc){left, right, (uint8_t)op, type_op, (uint8_t)(GLTANG_JIT_IC_VALID | (is_assignment ? GLTANG_JIT_IC_ASSIGNMENT : 0u))};
+  }
+  return gltang_vm_op_binary(exec, op, a, b);
+}
+
+/** The double a raw float's 64 bits are (a native's arguments are integer words on every backend). */
+static double float_bits(uint64_t bits) {
+  double d;
+  memcpy(&d, &bits, sizeof(d));
+  return d;
+}
+
 static GRJIT_NativeResult finished(const GLTANG_Execution * exec, GLTANG_Value value, bool from_native) {
   GRJIT_NativeResult result;
   result.value = value;
   result.reserved = 0;
   result.status = value == GLTANG_V_UNWIND ? GRJIT_NATIVE_UNWIND : from_native ? exec->native_status : GRJIT_NATIVE_OK;
+  return result;
+}
+
+/**
+ * The end of an operation run with the interpreter's suspend mode for it (`suspend_mode` 1: a host
+ * callback's request for a guest call becomes a pending record of this instruction), as the
+ * interpreter's SUSPEND_END ends it, and its answer. A request leaves compiled code before the call
+ * (GLTANG_JIT_STATUS_REQUEST, runtime-jit's GRJIT_NATIVE_BEFORE): the record is pushed, the operands
+ * are where the state before the call names them, and the interpreter starts the request and runs the
+ * operation again to collect it, as it does for its own instruction. The instruction's fuel, charged
+ * by the thunk, is what the interpreter's loop charged at its first run: pending_step takes it back
+ * before the run again charges it once more, so both tiers charge it once.
+ */
+static GRJIT_NativeResult answered(GLTANG_Execution * exec, GLTANG_Value value) {
+  exec->suspend_mode = 0;
+  if (__builtin_expect(exec->resume_active, 0)) {
+    gltang_vm_pending_unconsumed(exec);
+  }
+  GRJIT_NativeResult result;
+  result.value = value;
+  result.reserved = 0;
+  if (value != GLTANG_V_UNWIND) {
+    result.status = GRJIT_NATIVE_OK;
+  }
+  else if (exec->request_made) {
+    result.status = GLTANG_JIT_STATUS_REQUEST;
+  }
+  else {
+    result.status = GRJIT_NATIVE_UNWIND;
+  }
   return result;
 }
 
@@ -167,7 +302,7 @@ static GRJIT_NativeResult thunk_use(void * context, uint64_t execution, uint64_t
  * constants, which the collector reads, once it is made. Nothing between the store and the clear
  * runs guest code, so no other `ATTR` uses the root meanwhile.
  */
-static GLTANG_Value attribute(GLTANG_Execution * exec, GLTANG_Value container, uint64_t constant) {
+static GLTANG_Value attribute(GLTANG_Execution * exec, GLTANG_Value container, uint64_t constant, uint8_t mode, bool custom_hit) {
   exec->roots[GLTANG_ROOT_HELD] = container;
   GLTANG_Value name = gltang_vm_constant(exec, (uint32_t)constant);
   container = exec->roots[GLTANG_ROOT_HELD];
@@ -175,7 +310,11 @@ static GLTANG_Value attribute(GLTANG_Execution * exec, GLTANG_Value container, u
   if (name == GLTANG_V_UNWIND) {
     return name;
   }
-  return gltang_vm_op_attr(exec, container, name);
+  // The interpreter's `ATTR` makes the name first and only then sets the suspend mode for the rule.
+  exec->suspend_mode = mode;
+  // An instance's attribute, with its name as a string value, is its type's (gltang_vm_op_attr's rule
+  // sends every instance there): a hit of the inline cache calls it directly.
+  return custom_hit ? gltang_vm_custom_attr(exec, container, name) : gltang_vm_op_attr(exec, container, name);
 }
 
 static GRJIT_NativeResult thunk_attr(void * context, uint64_t execution, uint64_t container, uint64_t constant) {
@@ -186,7 +325,7 @@ static GRJIT_NativeResult thunk_attr(void * context, uint64_t execution, uint64_
   // library's `.name` (a refused allocation of its name or of the member it makes) reads the
   // `ATTR` on both tiers.
   exec->standing = true;
-  GLTANG_Value result = attribute(exec, container, constant);
+  GLTANG_Value result = attribute(exec, container, constant, 0, false);
   exec->standing = false;
   return finished(exec, result, false);
 }
@@ -212,9 +351,16 @@ static GRJIT_NativeResult thunk_print(void * context, uint64_t execution, uint64
   exec->standing = true;
   // The operand is in the call's frame state, as it is on the interpreter's operand
   // stack while its PRINT runs: the value is replaced by the result, null or an error.
+  // An instance's print is its type's callback, which may ask for a guest call (as the
+  // interpreter's `PRINT` of one, the suspend mode is 1 only for it).
+  const bool custom = gltang_v_is_custom(value);
+  if (custom) {
+    ++exec->jit_stats.custom_calls;
+    exec->suspend_mode = 1;
+  }
   GLTANG_Value result = gltang_vm_op_print(exec, value);
   exec->standing = false;
-  return finished(exec, result, false);
+  return custom ? answered(exec, result) : finished(exec, result, false);
 }
 
 static GRJIT_NativeResult thunk_print_const(void * context, uint64_t execution, uint64_t block) {
@@ -234,9 +380,10 @@ static GRJIT_NativeResult thunk_print_const(void * context, uint64_t execution, 
 // state, as it is on the interpreter's operand stack while the operation runs, so the
 // collector keeps it; the vm functions hold what they need across their own allocations
 // (the temporaries), as they do for the interpreter, and only `ATTR`, which makes its name
-// first, holds its container here. An operand that is a host-defined value never arrives:
-// compiled code tests for one before the call and leaves, because the type's operation is a
-// host callback, which these helpers do not run (spec-tang-host-extensibility story 10).
+// first, holds its container here. An operand may be a host-defined value (spec-tang-host-
+// extensibility story 10): each runs with the interpreter's suspend mode for its instruction,
+// so the type's callback that asks for a guest call leaves compiled code before the call
+// (answered) and the interpreter makes the call and runs the instruction again.
 
 static GRJIT_NativeResult thunk_const(void * context, uint64_t execution, uint64_t index, uint64_t site) {
   GLTANG_Execution * exec = execution_from(context, execution);
@@ -253,29 +400,52 @@ static GRJIT_NativeResult thunk_const(void * context, uint64_t execution, uint64
   return finished(exec, v, false);
 }
 
+/**
+ * A binary operator past compiled code's inline path, as the interpreter's: a long concatenation or
+ * repetition polls inside (its pacing), and so may a host-defined type's operation, at the operator; a
+ * sum of two numbers stands nowhere, as the interpreter's does not (gltang_vm_binary_may_pace, the one
+ * predicate). A host-defined operand runs with the suspend mode, as the interpreter's operator does.
+ */
+static GRJIT_NativeResult binary(GLTANG_Execution * exec, GLTANG_Opcode op, GLTANG_Value a, GLTANG_Value b) {
+  if (gltang_vm_binary_may_pace(a, b)) {
+    exec->standing = true;
+  }
+  const bool custom = gltang_v_is_custom(a) || gltang_v_is_custom(b);
+  if (custom) {
+    ++exec->jit_stats.custom_calls;
+    exec->suspend_mode = 1;
+  }
+  GLTANG_Value result = custom ? custom_binary(exec, op, a, b) : gltang_vm_op_binary(exec, op, a, b);
+  exec->standing = false;
+  return custom ? answered(exec, result) : finished(exec, result, false);
+}
+
 static GRJIT_NativeResult thunk_add(void * context, uint64_t execution, uint64_t a, uint64_t b) {
   GLTANG_Execution * exec = execution_from(context, execution);
   exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_ADD];
   ++exec->jit_stats.value_calls;
   // A long concatenation polls inside (its pacing), at the `+`; a sum of two numbers stands
   // nowhere, as the interpreter's does not (gltang_vm_binary_may_pace, the one predicate).
-  if (gltang_vm_binary_may_pace(a, b)) {
-    exec->standing = true;
-  }
-  GLTANG_Value result = gltang_vm_op_binary(exec, GLTANG_OP_ADD, a, b);
-  exec->standing = false;
-  return finished(exec, result, false);
+  return binary(exec, GLTANG_OP_ADD, a, b);
 }
 
 static GRJIT_NativeResult thunk_index(void * context, uint64_t execution, uint64_t container, uint64_t index) {
   GLTANG_Execution * exec = execution_from(context, execution);
   exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_INDEX];
   ++exec->jit_stats.value_calls;
-  // A string's grapheme is a substring, paced by its bytes.
+  // A string's grapheme is a substring, paced by its bytes. The interpreter's `INDEX` runs with the
+  // suspend mode whatever its operands.
   exec->standing = true;
-  GLTANG_Value result = gltang_vm_op_index(exec, container, index);
+  // Any index of an instance is its type's (gltang_vm_op_index's custom arm): a hit calls it directly.
+  bool hit = false;
+  if (gltang_v_is_custom(container)) {
+    ++exec->jit_stats.custom_calls;
+    hit = site_hit(exec, GLTANG_OP_INDEX, gltang_vm_custom(container)->type, 0);
+  }
+  exec->suspend_mode = 1;
+  GLTANG_Value result = hit ? gltang_vm_custom_index(exec, container, index) : gltang_vm_op_index(exec, container, index);
   exec->standing = false;
-  return finished(exec, result, false);
+  return answered(exec, result);
 }
 
 static GRJIT_NativeResult thunk_slice(void * context, uint64_t execution, uint64_t flags, uint64_t container, uint64_t p0, uint64_t p1, uint64_t p2) {
@@ -286,9 +456,25 @@ static GRJIT_NativeResult thunk_slice(void * context, uint64_t execution, uint64
   // The parts present, in the order the operand stack holds them (compiled code passes a
   // zero for each absent one, which the slice never reads); it copies them before it allocates.
   const GLTANG_Value parts[3] = {p0, p1, p2};
-  GLTANG_Value result = gltang_vm_op_slice(exec, container, (unsigned)flags, parts);
+  // An instance's slice is its type's, with the parts as given (gltang_vm_op_slice): a hit calls it
+  // directly, with the parts read by the same function.
+  bool hit = false;
+  if (gltang_v_is_custom(container)) {
+    ++exec->jit_stats.custom_calls;
+    hit = site_hit(exec, GLTANG_OP_SLICE, gltang_vm_custom(container)->type, 0);
+  }
+  exec->suspend_mode = 1;
+  GLTANG_Value result;
+  if (hit) {
+    GLTANG_Value values[3];
+    gltang_vm_slice_parts((unsigned)flags, parts, values);
+    result = gltang_vm_custom_slice(exec, container, values[0], values[1], values[2]);
+  }
+  else {
+    result = gltang_vm_op_slice(exec, container, (unsigned)flags, parts);
+  }
   exec->standing = false;
-  return finished(exec, result, false);
+  return answered(exec, result);
 }
 
 static GRJIT_NativeResult thunk_value_attr(void * context, uint64_t execution, uint64_t container, uint64_t constant) {
@@ -297,16 +483,20 @@ static GRJIT_NativeResult thunk_value_attr(void * context, uint64_t execution, u
   ++exec->jit_stats.value_calls;
   // A retag (`.html` and the others) and `.render` poll inside, at the `ATTR`.
   exec->standing = true;
-  GLTANG_Value result = attribute(exec, container, constant);
+  bool hit = false;
+  if (gltang_v_is_custom(container)) {
+    ++exec->jit_stats.custom_calls;
+    hit = site_hit(exec, GLTANG_OP_ATTR, gltang_vm_custom(container)->type, 0);
+  }
+  GLTANG_Value result = attribute(exec, container, constant, 1, hit);
   exec->standing = false;
-  return finished(exec, result, false);
+  return answered(exec, result);
 }
 
 // The value-building operations (spec-template-compiled story 4), each its operation's fuel and
 // the interpreter's own function, as above.
 
-static GRJIT_NativeResult thunk_cast(void * context, uint64_t execution, uint64_t value, uint64_t type) {
-  GLTANG_Execution * exec = execution_from(context, execution);
+static GRJIT_NativeResult cast(GLTANG_Execution * exec, uint64_t value, uint64_t type) {
   exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_CAST];
   ++exec->jit_stats.value_calls;
   // A cast to string renders its operand, paced by the bytes it renders (gltang_vm_to_string),
@@ -315,9 +505,147 @@ static GRJIT_NativeResult thunk_cast(void * context, uint64_t execution, uint64_
   if (type == GLTANG_CAST_TYPE_STRING || gltang_v_is_custom(value)) {
     exec->standing = true;
   }
-  GLTANG_Value result = gltang_vm_op_cast(exec, value, (GLTANG_Cast_Type)type);
+  const bool custom = gltang_v_is_custom(value);
+  // Every instance's cast is gltang_vm_op_custom_cast (gltang_vm_op_cast tests the kind, which is custom
+  // whatever the instance's flags): a hit calls it directly. The target is part of the entry.
+  bool hit = false;
+  if (custom) {
+    ++exec->jit_stats.custom_calls;
+    exec->suspend_mode = 1;
+    hit = site_hit(exec, GLTANG_OP_CAST, gltang_vm_custom(value)->type, (uint8_t)type);
+  }
+  GLTANG_Value result = hit ? gltang_vm_op_custom_cast(exec, value, (GLTANG_Cast_Type)type) : gltang_vm_op_cast(exec, value, (GLTANG_Cast_Type)type);
   exec->standing = false;
-  return finished(exec, result, false);
+  return custom ? answered(exec, result) : finished(exec, result, false);
+}
+
+static GRJIT_NativeResult thunk_cast(void * context, uint64_t execution, uint64_t value, uint64_t type) {
+  return cast(execution_from(context, execution), value, type);
+}
+
+/**
+ * The answer of an operation whose result compiled code holds raw (a float operation, a cast to
+ * float): a float object, which compiled code then reads, continues; any other value (a host type's
+ * answer of another kind, or its error) cannot be held there, so it leaves compiled code after the
+ * call with the value in the result's slot (GLTANG_JIT_STATUS_NOT_FLOAT), and the interpreter goes on
+ * from the next instruction with it.
+ */
+static GRJIT_NativeResult float_result(GRJIT_NativeResult r) {
+  if (r.status == GRJIT_NATIVE_OK && !gltang_v_is_kind(r.value, GLTANG_OBJ_FLOAT)) {
+    r.status = GLTANG_JIT_STATUS_NOT_FLOAT;
+  }
+  return r;
+}
+
+/** A cast to float of a host-defined value (story 10): its type's cast, read raw if it is a float. */
+static GRJIT_NativeResult thunk_cast_float(void * context, uint64_t execution, uint64_t value) {
+  return float_result(cast(execution_from(context, execution), value, GLTANG_CAST_TYPE_FLOAT));
+}
+
+/**
+ * A binary operator other than `+` whose inline path compiled code left because an operand is a
+ * host-defined value (compiled code tests that one is, and exits for anything else, as before): the
+ * interpreter's operator, with its stand and its suspend mode.
+ */
+static GRJIT_NativeResult thunk_binary(void * context, uint64_t execution, uint64_t op, uint64_t a, uint64_t b) {
+  GLTANG_Execution * exec = execution_from(context, execution);
+  exec->pending_fuel += gltang_opcode_cost_table[op];
+  ++exec->jit_stats.value_calls;
+  return binary(exec, (GLTANG_Opcode)op, a, b);
+}
+
+/**
+ * A binary operator one of whose operands compiled code holds raw (a float, as its 64 bits: `raw_left`
+ * says which side) and the other a host-defined value (story 10, AD-27). The helper boxes the float,
+ * with the other operand held as a temporary across the allocation (a GC point), and both are held
+ * while the interpreter's operator runs, as `binary` runs it. A box the memory budget refuses leaves
+ * before the call (GLTANG_JIT_STATUS_REFUSED), where the exit boxes the float from its reservation
+ * and the interpreter runs the operator, as it did before the helper existed; nothing has been charged
+ * then. `raw_result` is set where compiled code holds the operator's value raw (`+ - * /` beside a raw
+ * float): see float_result.
+ */
+static GRJIT_NativeResult thunk_binary_raw(void * context, uint64_t execution, uint64_t op, uint64_t a, uint64_t b, uint64_t raw_left, uint64_t raw_result) {
+  GLTANG_Execution * exec = execution_from(context, execution);
+  const size_t mark = gltang_vm_temp_mark(exec);
+  if (!gltang_vm_temp_push(exec, raw_left ? b : a)) {
+    return (GRJIT_NativeResult){0, GLTANG_JIT_STATUS_REFUSED, 0};
+  }
+  const GLTANG_Value boxed = gltang_vm_make_float(exec, float_bits(raw_left ? a : b));
+  if (boxed == GLTANG_V_UNWIND) {
+    gltang_vm_temp_release(exec, mark);
+    return finished(exec, boxed, false);
+  }
+  if (!gltang_v_is_kind(boxed, GLTANG_OBJ_FLOAT) || !gltang_vm_temp_push(exec, boxed)) {
+    gltang_vm_temp_release(exec, mark);
+    return (GRJIT_NativeResult){0, GLTANG_JIT_STATUS_REFUSED, 0};
+  }
+  exec->pending_fuel += gltang_opcode_cost_table[op];
+  ++exec->jit_stats.value_calls;
+  ++exec->jit_stats.helper_float_boxes;
+  const GLTANG_Value other = gltang_vm_temp_at(exec, mark);
+  const GLTANG_Value box = gltang_vm_temp_at(exec, mark + 1u);
+  GRJIT_NativeResult r = binary(exec, (GLTANG_Opcode)op, raw_left ? box : other, raw_left ? other : box);
+  gltang_vm_temp_release(exec, mark);
+  return raw_result ? float_result(r) : r;
+}
+
+/** Unary minus of a host-defined value: the interpreter's `NEG`, which stands nowhere and runs with the suspend mode. */
+static GRJIT_NativeResult thunk_neg(void * context, uint64_t execution, uint64_t value) {
+  GLTANG_Execution * exec = execution_from(context, execution);
+  exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_NEG];
+  ++exec->jit_stats.value_calls;
+  ++exec->jit_stats.custom_calls;
+  exec->suspend_mode = 1;
+  // An instance's `-x` is its type's (gltang_vm_op_neg tests for numbers first): a hit calls it directly.
+  if (gltang_v_is_custom(value) && site_hit(exec, GLTANG_OP_NEG, gltang_vm_custom(value)->type, 0)) {
+    return answered(exec, gltang_vm_custom_neg(exec, value));
+  }
+  return answered(exec, gltang_vm_op_neg(exec, value));
+}
+
+/**
+ * The truth of a host-defined value at a test (the interpreter's CUSTOM_TRUTH: its type's `truthy`,
+ * standing at the instruction, with no suspend mode: a request there runs nested on both tiers), and
+ * what the instruction then needs, which compiled code acts on:
+ *   - `NOT`: the value of `!` (the inverse, or the error the type answered, which is falsy and the value);
+ *   - `AND`: GLTANG_V_TRUE when the right side is evaluated (the operand popped), otherwise the value the
+ *     left operand's slot then holds (the instance, or the error answered in its place) and the jump;
+ *   - `OR`, `JMP_FALSE`, `JMP_TRUE`: GLTANG_V_TRUE or not; an error answered where it is the value of
+ *     nothing (the jumps, and `OR` when the right side is the value) is recorded as discarded here, as
+ *     the interpreter's CUSTOM_TRUTH_DISCARDED records it.
+ */
+static GRJIT_NativeResult thunk_truth(void * context, uint64_t execution, uint64_t op, uint64_t value) {
+  GLTANG_Execution * exec = execution_from(context, execution);
+  exec->pending_fuel += gltang_opcode_cost_table[op];
+  ++exec->jit_stats.value_calls;
+  ++exec->jit_stats.custom_calls;
+  exec->standing = true;
+  const GLTANG_Value truth = gltang_vm_custom_truth(exec, value);
+  exec->standing = false;
+  if (truth == GLTANG_V_UNWIND) {
+    return finished(exec, truth, false);
+  }
+  const bool is_error = truth != GLTANG_V_TRUE && truth != GLTANG_V_FALSE;
+  GLTANG_Value answer = truth;
+  switch ((GLTANG_Opcode)op) {
+    case GLTANG_OP_NOT:
+      answer = truth == GLTANG_V_TRUE ? GLTANG_V_FALSE : truth == GLTANG_V_FALSE ? GLTANG_V_TRUE : truth;
+      break;
+    case GLTANG_OP_AND:
+      answer = truth == GLTANG_V_TRUE ? GLTANG_V_TRUE : is_error ? truth : value;
+      break;
+    case GLTANG_OP_OR:
+    case GLTANG_OP_JMP_FALSE:
+    case GLTANG_OP_JMP_TRUE:
+      if (is_error && !(op == GLTANG_OP_OR && truth == GLTANG_V_TRUE)) {
+        gltang_vm_error_swallowed(exec, GLTANG_ERROR_HOW_DISCARDED, truth, exec->act);
+      }
+      answer = truth == GLTANG_V_TRUE ? GLTANG_V_TRUE : GLTANG_V_FALSE;
+      break;
+    default:
+      break;
+  }
+  return finished(exec, answer, false);
 }
 
 /**
@@ -378,12 +706,6 @@ static GRJIT_NativeResult thunk_adopt(void * context, uint64_t execution, uint64
 // in the call's frame state, raw, where the interpreter's frame holds its box, so a poll inside or
 // an unwind after sees it there, and a rebuild boxes it from the pool.
 
-static double float_bits(uint64_t bits) {
-  double d;
-  memcpy(&d, &bits, sizeof(d));
-  return d;
-}
-
 static GRJIT_NativeResult thunk_print_float(void * context, uint64_t execution, uint64_t bits) {
   GLTANG_Execution * exec = execution_from(context, execution);
   exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_PRINT];
@@ -420,8 +742,188 @@ static GRJIT_NativeResult thunk_float_string(void * context, uint64_t execution,
   return finished(exec, result, false);
 }
 
+// The instructions compiled code made no call for before spec-tang-host-extensibility story 10, each
+// the interpreter's own function with the interpreter's suspend mode and stand for it: iteration of any
+// value (`for (x : instance)` could not avoid an exit otherwise), the index and attribute stores of a
+// host-defined container, and the call of an instance or of a resumable native.
+
+/**
+ * `ITER_INIT`: the iterator, which compiled code stores in the loop's first hidden local (and its position,
+ * gltang_jit_iter_position, in the second), or `false`, when the loop's value is the error the interpreter
+ * makes (already made the statement result here, as the interpreter's is): an iterator is an array or an
+ * instance, never `false`. A host collection's `iterator_begin` runs as the interpreter's does, standing
+ * at the instruction, and a request in it leaves before the call (answered).
+ */
+static GRJIT_NativeResult thunk_iter_init(void * context, uint64_t execution, uint64_t value) {
+  GLTANG_Execution * exec = execution_from(context, execution);
+  exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_ITER_INIT];
+  ++exec->jit_stats.value_calls;
+  if (gltang_v_is_kind(value, GLTANG_OBJ_ARRAY)) {
+    return finished(exec, value, false);
+  }
+  if (gltang_v_is_custom(value)) {
+    ++exec->jit_stats.custom_calls;
+    exec->standing = true;
+    exec->suspend_mode = 1;
+    GLTANG_Value it = gltang_vm_custom_iterator_begin(exec, value);
+    exec->standing = false;
+    if (it != GLTANG_V_UNWIND && !gltang_v_is_kind(it, GLTANG_OBJ_ARRAY) && !gltang_v_is_custom(it)) {
+      gltang_vm_set_result(exec, it, true);
+      it = GLTANG_V_FALSE;
+    }
+    return answered(exec, it);
+  }
+  // Only arrays and host collections are iterable; a string says so (interp.c).
+  GLTANG_Value e = gltang_vm_make_error(exec, gltang_v_is_kind(value, GLTANG_OBJ_STRING) ? GLTANG_ERROR_NOT_IMPLEMENTED : GLTANG_ERROR_NOT_SUPPORTED);
+  if (e != GLTANG_V_UNWIND) {
+    gltang_vm_set_result(exec, e, true);
+    e = GLTANG_V_FALSE;
+  }
+  return finished(exec, e, false);
+}
+
+/**
+ * `ITER_NEXT` of a host type's iterator (compiled code's array path, gltang_jit_iter_next_fast, answered
+ * GLTANG_JIT_ITER_SLOW): one step of its `iterator_next`, standing at the instruction. The element, or
+ * GLTANG_JIT_ITER_END, or GLTANG_JIT_ITER_ERROR once the error is the statement result, as the interpreter
+ * makes it.
+ */
+static GRJIT_NativeResult thunk_iter_next(void * context, uint64_t execution, uint64_t iterator) {
+  GLTANG_Execution * exec = execution_from(context, execution);
+  exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_ITER_NEXT];
+  ++exec->jit_stats.value_calls;
+  ++exec->jit_stats.custom_calls;
+  exec->standing = true;
+  exec->suspend_mode = 1;
+  GLTANG_Value item = GLTANG_V_NULL;
+  GLTANG_IterStep step = gltang_vm_custom_iterator_next(exec, iterator, &item);
+  exec->standing = false;
+  switch (step) {
+    case GLTANG_ITER_ITEM:
+      break;
+    case GLTANG_ITER_UNWIND:
+      item = GLTANG_V_UNWIND;
+      break;
+    case GLTANG_ITER_ERROR:
+      gltang_vm_set_result(exec, item, true);
+      item = GLTANG_JIT_ITER_ERROR;
+      break;
+    default:
+      item = GLTANG_JIT_ITER_END;
+      break;
+  }
+  return answered(exec, item);
+}
+
+/** `SET_INDEX` of a host-defined container (compiled code exits for any other, as it did): the interpreter's store, `adopt` its flag. */
+static GRJIT_NativeResult thunk_set_index(void * context, uint64_t execution, uint64_t adopt, uint64_t container, uint64_t index, uint64_t value) {
+  GLTANG_Execution * exec = execution_from(context, execution);
+  exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_SET_INDEX];
+  ++exec->jit_stats.value_calls;
+  ++exec->jit_stats.custom_calls;
+  exec->suspend_mode = 1;
+  // An instance's store is its type's, whatever the index and with no adoption (gltang_vm_op_set_index's
+  // custom arm): a hit calls it directly.
+  if (gltang_v_is_custom(container) && site_hit(exec, GLTANG_OP_SET_INDEX, gltang_vm_custom(container)->type, 0)) {
+    return answered(exec, gltang_vm_custom_set_index(exec, container, index, value));
+  }
+  return answered(exec, gltang_vm_op_set_index(exec, container, index, value, adopt != 0));
+}
+
+/**
+ * `SET_ATTR` of a host-defined container: the name made from its constant (the instruction's operand
+ * above its flag bit), then the interpreter's store. The container and the value are held as temporaries
+ * while the name is made, which may collect and move them; if they cannot be held, nothing has been done
+ * and the call leaves before itself for the interpreter to run the instruction.
+ */
+static GRJIT_NativeResult thunk_set_attr(void * context, uint64_t execution, uint64_t operand, uint64_t container, uint64_t value) {
+  GLTANG_Execution * exec = execution_from(context, execution);
+  const size_t mark = gltang_vm_temp_mark(exec);
+  if (!gltang_vm_temp_push(exec, container) || !gltang_vm_temp_push(exec, value)) {
+    gltang_vm_temp_release(exec, mark);
+    return (GRJIT_NativeResult){0, GLTANG_JIT_STATUS_REFUSED, 0};
+  }
+  exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_SET_ATTR];
+  ++exec->jit_stats.value_calls;
+  ++exec->jit_stats.custom_calls;
+  GLTANG_Value name = gltang_vm_constant(exec, (uint32_t)(operand >> 1));
+  if (name == GLTANG_V_UNWIND) {
+    gltang_vm_temp_release(exec, mark);
+    return finished(exec, name, false);
+  }
+  exec->suspend_mode = 1;
+  // An instance's attribute store is its type's, with no adoption (gltang_vm_op_set_attr's custom arm): a
+  // hit calls it directly. The temporaries moved with any collection, the type with none.
+  const GLTANG_Value held = gltang_vm_temp_at(exec, mark);
+  GLTANG_Value r;
+  if (gltang_v_is_custom(held) && site_hit(exec, GLTANG_OP_SET_ATTR, gltang_vm_custom(held)->type, 0)) {
+    r = gltang_vm_custom_set_attr(exec, held, name, gltang_vm_temp_at(exec, mark + 1u));
+  }
+  else {
+    r = gltang_vm_op_set_attr(exec, held, name, gltang_vm_temp_at(exec, mark + 1u), (operand & 1u) != 0);
+  }
+  gltang_vm_temp_release(exec, mark);
+  return answered(exec, r);
+}
+
+/**
+ * The `CALL` of a value compiled code tested is an instance of a host type or a resumable native
+ * (gltang_jit_value_callable; any other callee it does not name is the exit it was): the instance's
+ * `call`, standing at the instruction, or the native as the interpreter calls it, each with the
+ * interpreter's suspend mode, so a request leaves before the call. A resumable native's own status (a
+ * native that asks to leave) is kept, as call_n keeps a library native's.
+ */
+static GRJIT_NativeResult call_value(void * context, uint64_t callee, size_t argc, const uint64_t * args) {
+  GLTANG_Execution * exec = gltang_vm_execution_of(context);
+  exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_CALL];
+  if (gltang_v_is_custom(callee)) {
+    ++exec->jit_stats.value_calls;
+    ++exec->jit_stats.custom_calls;
+    // The callee and the arguments together, as they are on the interpreter's operand stack
+    // (gltang_vm_custom_call copies them before anything can collect).
+    GLTANG_Value held[1u + GLTANG_JIT_MAX_CALL_ARGS];
+    held[0] = callee;
+    for (size_t k = 0; k < argc; ++k) {
+      held[1u + k] = args[k];
+    }
+    exec->standing = true;
+    exec->suspend_mode = 1;
+    GLTANG_Value r = gltang_vm_custom_call(exec, held, argc);
+    exec->standing = false;
+    return answered(exec, r);
+  }
+  ++exec->jit_stats.native_calls;
+  exec->suspend_mode = 1;
+  GLTANG_Value r = gltang_vm_call_native(exec, callee, argc, args, true);
+  GRJIT_NativeResult result = answered(exec, r);
+  if (result.status == GRJIT_NATIVE_OK) {
+    result.status = exec->native_status;
+  }
+  return result;
+}
+
+#define VALUE_THUNK(N) \
+  static GRJIT_NativeResult value_thunk_##N(void * context, uint64_t callee PARAMS_##N) { \
+    const uint64_t args[N ? N : 1] = {VALUES_##N}; \
+    return call_value(context, callee, N, args); \
+  }
+
+VALUE_THUNK(0) VALUE_THUNK(1) VALUE_THUNK(2) VALUE_THUNK(3) VALUE_THUNK(4) VALUE_THUNK(5) VALUE_THUNK(6) VALUE_THUNK(7)
+VALUE_THUNK(8) VALUE_THUNK(9) VALUE_THUNK(10) VALUE_THUNK(11) VALUE_THUNK(12) VALUE_THUNK(13) VALUE_THUNK(14) VALUE_THUNK(15)
+
 /** Registers one native that takes `count` parameters of `params` and has a status: its id must be `expected`. */
+static GRJIT_Result add_native_flags(GRJIT_NativeTable * table, uint64_t address, const GRJIT_Type * params, size_t count, uint32_t expected, uint32_t flags);
+
 static GRJIT_Result add_native(GRJIT_NativeTable * table, uint64_t address, const GRJIT_Type * params, size_t count, uint32_t expected) {
+  return add_native_flags(table, address, params, count, expected, GRJIT_NATIVE_STATUS);
+}
+
+/** The same, for an operation whose host callback may ask for a guest call: it may leave before the call (answered). */
+static GRJIT_Result add_suspending(GRJIT_NativeTable * table, uint64_t address, const GRJIT_Type * params, size_t count, uint32_t expected) {
+  return add_native_flags(table, address, params, count, expected, GRJIT_NATIVE_STATUS | GRJIT_NATIVE_MAY_LEAVE_BEFORE | GRJIT_NATIVE_REENTERS);
+}
+
+static GRJIT_Result add_native_flags(GRJIT_NativeTable * table, uint64_t address, const GRJIT_Type * params, size_t count, uint32_t expected, uint32_t flags) {
   // The execution first (execution_from), then the operation's own parameters.
   GRJIT_Type with_execution[8];
   assert(count + 1u <= sizeof(with_execution) / sizeof(with_execution[0]) && "a template op's native takes at most seven parameters");
@@ -435,7 +937,7 @@ static GRJIT_Result add_native(GRJIT_NativeTable * table, uint64_t address, cons
   desc.params = with_execution;
   desc.param_count = count + 1u;
   desc.result = GRJIT_TYPE_REF;
-  desc.flags = GRJIT_NATIVE_STATUS;
+  desc.flags = flags;
   desc.stack_bytes = GLTANG_JIT_NATIVE_STACK;
   uint32_t id = 0;
   GRJIT_Result r = grjit_native_table_add(table, &desc, &id);
@@ -509,7 +1011,7 @@ GRJIT_Result gltang_jit_natives_create(GLTANG_Execution * exec, GRJIT_NativeTabl
   }
   if (r == GRJIT_OK) {
     const GRJIT_Type print_params[1] = {GRJIT_TYPE_REF};
-    r = add_native(table, (uint64_t)(uintptr_t)thunk_print, print_params, 1, GLTANG_JIT_NATIVE_PRINT);
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_print, print_params, 1, GLTANG_JIT_NATIVE_PRINT);
   }
   if (r == GRJIT_OK) {
     const GRJIT_Type print_const_params[1] = {GRJIT_TYPE_PTR};
@@ -521,23 +1023,23 @@ GRJIT_Result gltang_jit_natives_create(GLTANG_Execution * exec, GRJIT_NativeTabl
   }
   if (r == GRJIT_OK) {
     const GRJIT_Type add_params[2] = {GRJIT_TYPE_REF, GRJIT_TYPE_REF};
-    r = add_native(table, (uint64_t)(uintptr_t)thunk_add, add_params, 2, GLTANG_JIT_NATIVE_ADD);
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_add, add_params, 2, GLTANG_JIT_NATIVE_ADD);
   }
   if (r == GRJIT_OK) {
     const GRJIT_Type index_params[2] = {GRJIT_TYPE_REF, GRJIT_TYPE_REF};
-    r = add_native(table, (uint64_t)(uintptr_t)thunk_index, index_params, 2, GLTANG_JIT_NATIVE_INDEX);
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_index, index_params, 2, GLTANG_JIT_NATIVE_INDEX);
   }
   if (r == GRJIT_OK) {
     const GRJIT_Type slice_params[5] = {GRJIT_TYPE_I64, GRJIT_TYPE_REF, GRJIT_TYPE_REF, GRJIT_TYPE_REF, GRJIT_TYPE_REF};
-    r = add_native(table, (uint64_t)(uintptr_t)thunk_slice, slice_params, 5, GLTANG_JIT_NATIVE_SLICE);
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_slice, slice_params, 5, GLTANG_JIT_NATIVE_SLICE);
   }
   if (r == GRJIT_OK) {
     const GRJIT_Type value_attr_params[2] = {GRJIT_TYPE_REF, GRJIT_TYPE_I64};
-    r = add_native(table, (uint64_t)(uintptr_t)thunk_value_attr, value_attr_params, 2, GLTANG_JIT_NATIVE_VALUE_ATTR);
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_value_attr, value_attr_params, 2, GLTANG_JIT_NATIVE_VALUE_ATTR);
   }
   if (r == GRJIT_OK) {
     const GRJIT_Type cast_params[2] = {GRJIT_TYPE_REF, GRJIT_TYPE_I64};
-    r = add_native(table, (uint64_t)(uintptr_t)thunk_cast, cast_params, 2, GLTANG_JIT_NATIVE_CAST);
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_cast, cast_params, 2, GLTANG_JIT_NATIVE_CAST);
   }
   if (r == GRJIT_OK) {
     const GRJIT_Type count_params[1] = {GRJIT_TYPE_I64};
@@ -559,6 +1061,70 @@ GRJIT_Result gltang_jit_natives_create(GLTANG_Execution * exec, GRJIT_NativeTabl
     }
     if (r == GRJIT_OK) {
       r = add_native(table, (uint64_t)(uintptr_t)thunk_float_string, bits_params, 1, GLTANG_JIT_NATIVE_FLOAT_STRING);
+    }
+  }
+  if (r == GRJIT_OK) {
+    const GRJIT_Type binary_params[3] = {GRJIT_TYPE_I64, GRJIT_TYPE_REF, GRJIT_TYPE_REF};
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_binary, binary_params, 3, GLTANG_JIT_NATIVE_BINARY);
+  }
+  if (r == GRJIT_OK) {
+    const GRJIT_Type neg_params[1] = {GRJIT_TYPE_REF};
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_neg, neg_params, 1, GLTANG_JIT_NATIVE_NEG);
+  }
+  if (r == GRJIT_OK) {
+    const GRJIT_Type truth_params[2] = {GRJIT_TYPE_I64, GRJIT_TYPE_REF};
+    r = add_native_flags(table, (uint64_t)(uintptr_t)thunk_truth, truth_params, 2, GLTANG_JIT_NATIVE_TRUTH, GRJIT_NATIVE_STATUS | GRJIT_NATIVE_REENTERS);
+  }
+  if (r == GRJIT_OK) {
+    // The raw side's operand is its 64 bits, an integer word; the other is a value word.
+    const GRJIT_Type left_raw_params[5] = {GRJIT_TYPE_I64, GRJIT_TYPE_I64, GRJIT_TYPE_REF, GRJIT_TYPE_I64, GRJIT_TYPE_I64};
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_binary_raw, left_raw_params, 5, GLTANG_JIT_NATIVE_BINARY_RAW_LEFT);
+    if (r == GRJIT_OK) {
+      const GRJIT_Type right_raw_params[5] = {GRJIT_TYPE_I64, GRJIT_TYPE_REF, GRJIT_TYPE_I64, GRJIT_TYPE_I64, GRJIT_TYPE_I64};
+      r = add_suspending(table, (uint64_t)(uintptr_t)thunk_binary_raw, right_raw_params, 5, GLTANG_JIT_NATIVE_BINARY_RAW_RIGHT);
+    }
+  }
+  if (r == GRJIT_OK) {
+    const GRJIT_Type cast_float_params[1] = {GRJIT_TYPE_REF};
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_cast_float, cast_float_params, 1, GLTANG_JIT_NATIVE_CAST_FLOAT);
+  }
+  if (r == GRJIT_OK) {
+    const GRJIT_Type one_ref[1] = {GRJIT_TYPE_REF};
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_iter_init, one_ref, 1, GLTANG_JIT_NATIVE_ITER_INIT);
+    if (r == GRJIT_OK) {
+      r = add_suspending(table, (uint64_t)(uintptr_t)thunk_iter_next, one_ref, 1, GLTANG_JIT_NATIVE_ITER_NEXT);
+    }
+  }
+  if (r == GRJIT_OK) {
+    const GRJIT_Type set_index_params[4] = {GRJIT_TYPE_I64, GRJIT_TYPE_REF, GRJIT_TYPE_REF, GRJIT_TYPE_REF};
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_set_index, set_index_params, 4, GLTANG_JIT_NATIVE_SET_INDEX);
+  }
+  if (r == GRJIT_OK) {
+    const GRJIT_Type set_attr_params[3] = {GRJIT_TYPE_I64, GRJIT_TYPE_REF, GRJIT_TYPE_REF};
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_set_attr, set_attr_params, 3, GLTANG_JIT_NATIVE_SET_ATTR);
+  }
+  if (r == GRJIT_OK) {
+    const uint64_t value_calls[16] = {
+      (uint64_t)(uintptr_t)value_thunk_0, (uint64_t)(uintptr_t)value_thunk_1, (uint64_t)(uintptr_t)value_thunk_2, (uint64_t)(uintptr_t)value_thunk_3,
+      (uint64_t)(uintptr_t)value_thunk_4, (uint64_t)(uintptr_t)value_thunk_5, (uint64_t)(uintptr_t)value_thunk_6, (uint64_t)(uintptr_t)value_thunk_7,
+      (uint64_t)(uintptr_t)value_thunk_8, (uint64_t)(uintptr_t)value_thunk_9, (uint64_t)(uintptr_t)value_thunk_10, (uint64_t)(uintptr_t)value_thunk_11,
+      (uint64_t)(uintptr_t)value_thunk_12, (uint64_t)(uintptr_t)value_thunk_13, (uint64_t)(uintptr_t)value_thunk_14, (uint64_t)(uintptr_t)value_thunk_15,
+    };
+    for (uint32_t n = 0; n < 16 && r == GRJIT_OK; ++n) {
+      // The callee and its arguments, all sixteen parameters runtime-jit allows: no execution (call_value).
+      GRJIT_NativeDesc desc;
+      memset(&desc, 0, sizeof(desc));
+      desc.address = value_calls[n];
+      desc.params = refs;
+      desc.param_count = (size_t)n + 1u;
+      desc.result = GRJIT_TYPE_REF;
+      desc.flags = GRJIT_NATIVE_STATUS | GRJIT_NATIVE_MAY_LEAVE_BEFORE | GRJIT_NATIVE_REENTERS;
+      desc.stack_bytes = GLTANG_JIT_NATIVE_STACK;
+      uint32_t id = 0;
+      r = grjit_native_table_add(table, &desc, &id);
+      if (r == GRJIT_OK && id != GLTANG_JIT_NATIVE_VALUE_CALL0 + n) {
+        r = GRJIT_ERR_INTERNAL;
+      }
     }
   }
   if (r != GRJIT_OK) {

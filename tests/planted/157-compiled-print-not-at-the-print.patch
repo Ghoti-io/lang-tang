@@ -6,7 +6,7 @@
 #
 --- a/src/jit/natives.c
 +++ b/src/jit/natives.c
-@@ -206,7 +206,7 @@
+@@ -348,7 +348,7 @@
    GLTANG_Execution * exec = execution_from(context, execution);
    exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_PRINT];
    ++exec->jit_stats.output_calls;
@@ -14,8 +14,8 @@
 +  /* planted: the print does not stand */
    // The operand is in the call's frame state, as it is on the interpreter's operand
    // stack while its PRINT runs: the value is replaced by the result, null or an error.
-   GLTANG_Value result = gltang_vm_op_print(exec, value);
-@@ -218,7 +218,7 @@
+   // An instance's print is its type's callback, which may ask for a guest call (as the
+@@ -367,7 +367,7 @@
    GLTANG_Execution * exec = execution_from(context, execution);
    exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_PRINT_CONST];
    ++exec->jit_stats.output_calls;

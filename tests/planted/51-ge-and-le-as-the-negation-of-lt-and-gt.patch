@@ -5,8 +5,8 @@
 #
 --- a/src/jit/build.c
 +++ b/src/jit/build.c
-@@ -1587,7 +1587,14 @@
-         // Doubles, both converted: ordered, so a NaN on either side is false for all but `!=`.
+@@ -3207,7 +3207,14 @@
+         }
          GRJIT_VReg fa = float_operand(c, i, d, d - 2u, c->tmp_f[0]);
          GRJIT_VReg fb = float_operand(c, i, d, d - 1u, c->tmp_f[1]);
 -        cmp(c, cond, t[TMP_R], V(fa), V(fb));
@@ -20,4 +20,4 @@
 +        }
          box(c, T[d - 2u], t[TMP_R], GLTANG_TAG_BOOL);
          add_fuel(c, cost);
-         break;
+         if (slow_path) {

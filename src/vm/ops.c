@@ -511,7 +511,7 @@ static GLTANG_Value float_to_int(GLTANG_Execution * exec, double d) {
  * the defaults (type.h). `bool` is the truthiness (the type's `truthy`, or true), `string` the
  * type's `to_string` (`Not supported` without one), `int` and `float` are `Not supported`.
  */
-static GLTANG_Value custom_cast(GLTANG_Execution * exec, GLTANG_Value v, GLTANG_Cast_Type type) {
+GLTANG_Value gltang_vm_op_custom_cast(GLTANG_Execution * exec, GLTANG_Value v, GLTANG_Cast_Type type) {
   GLTANG_CastTarget target = GLTANG_CAST_TARGET_INT;
   switch (type) {
     case GLTANG_CAST_TYPE_INTEGER: target = GLTANG_CAST_TARGET_INT; break;
@@ -545,7 +545,7 @@ GLTANG_Value gltang_vm_op_cast(GLTANG_Execution * exec, GLTANG_Value v, GLTANG_C
     return MAKE_ERROR(GLTANG_ERROR_NOT_IMPLEMENTED);
   }
   if (kind == GLTANG_KIND_CUSTOM) {
-    return custom_cast(exec, v, type);
+    return gltang_vm_op_custom_cast(exec, v, type);
   }
   if (kind == GLTANG_KIND_FUNCTION || kind == GLTANG_KIND_LIBRARY || kind == GLTANG_KIND_RNG) {
     return MAKE_ERROR(GLTANG_ERROR_NOT_SUPPORTED);
@@ -791,16 +791,18 @@ static bool slice_indices(int64_t length, bool has_start, int64_t start, bool ha
   return true;
 }
 
+void gltang_vm_slice_parts(unsigned flags, const GLTANG_Value * parts, GLTANG_Value values[3]) {
+  size_t at = 0;
+  for (unsigned bit = 0; bit < 3; ++bit) {
+    values[bit] = (flags & (1u << bit)) ? parts[at++] : GLTANG_V_NULL;
+  }
+}
+
 GLTANG_Value gltang_vm_op_slice(GLTANG_Execution * exec, GLTANG_Value container, unsigned flags, const GLTANG_Value * parts) {
   // The parts live on the operand stack, which moves at a GC point: read them
   // all before anything allocates.
-  GLTANG_Value values[3] = {GLTANG_V_NULL, GLTANG_V_NULL, GLTANG_V_NULL};
-  size_t at = 0;
-  for (unsigned bit = 0; bit < 3; ++bit) {
-    if (flags & (1u << bit)) {
-      values[bit] = parts[at++];
-    }
-  }
+  GLTANG_Value values[3];
+  gltang_vm_slice_parts(flags, parts, values);
   bool is_array = gltang_v_is_kind(container, GLTANG_OBJ_ARRAY);
   bool is_string = gltang_v_is_kind(container, GLTANG_OBJ_STRING);
   if (!is_array && !is_string) {

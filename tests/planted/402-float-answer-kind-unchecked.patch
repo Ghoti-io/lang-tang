@@ -1,0 +1,18 @@
+# 402 a host type's answer where compiled code holds a raw float is read raw whatever it is
+# defect: float_result never leaves for an answer that is no float, so compiled code reads a num, an
+#   integer or an error as the bits of a double
+# caught by: the num answers and the cast-to-float errors of the custom-type corpus (testJit_custom)
+#
+--- a/src/jit/natives.c
++++ b/src/jit/natives.c
+@@ -531,9 +531,7 @@
+  * from the next instruction with it.
+  */
+ static GRJIT_NativeResult float_result(GRJIT_NativeResult r) {
+-  if (r.status == GRJIT_NATIVE_OK && !gltang_v_is_kind(r.value, GLTANG_OBJ_FLOAT)) {
+-    r.status = GLTANG_JIT_STATUS_NOT_FLOAT;
+-  }
++  /* planted: the answer's kind is not tested */
+   return r;
+ }
+ 

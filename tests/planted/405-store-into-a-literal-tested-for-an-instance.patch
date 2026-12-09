@@ -1,0 +1,18 @@
+# 405 a store into an array or map literal is compiled as a store that may be an instance's
+# defect: store_into_literal says no, so the store into a literal is the custom test and its guard
+#   exit, and the walk goes on past it: a loop-free function whose store is followed by a raw float's
+#   return is declined as if the box exit were its only end
+# caught by: a store into a literal as the counted exit ahead of what follows it (testJit_custom)
+#
+--- a/src/jit/build.c
++++ b/src/jit/build.c
+@@ -1002,7 +1002,8 @@
+     return false;
+   }
+   const GLTANG_Opcode producer = GLTANG_INSTRUCTION_OP(c->fn->code[p]);
+-  return producer == GLTANG_OP_ARRAY || producer == GLTANG_OP_MAP;
++  (void)producer;
++  return false;  /* planted: never a literal */
+ }
+ 
+ /** Marks the instructions a jump lands on. The one two-word instruction is skipped over. */

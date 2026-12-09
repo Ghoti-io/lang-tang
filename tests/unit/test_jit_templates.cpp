@@ -407,10 +407,11 @@ TEST(JitTemplates, APrintOfAHostDefinedValueAppendsNothingAsInterpreted) {
   expect_same(sc, &plain, &jit);
   ASSERT_FALSE(HasFailure());
   EXPECT_EQ(jit.raw, "|");
-  // The print of a host-defined value leaves compiled code before the call (its type's `print` may ask for a guest
-  // call, which only the interpreter can make and come back from), and the rest of f is the interpreter's.
-  EXPECT_EQ(jit.stats.output_calls, 0u);
-  EXPECT_EQ(jit.stats.deopts, 1u);
+  // The print of a host-defined value is the print helper's, from compiled code (story 10): its type's `print`,
+  // which may ask for a guest call, would leave before the print to make it; this one does not ask.
+  EXPECT_EQ(jit.stats.output_calls, 2u);
+  EXPECT_EQ(jit.stats.custom_calls, 1u);
+  EXPECT_EQ(jit.stats.deopts, 0u);
 }
 
 TEST(JitTemplates, WhereNativesCannotBeCalledAPrintStaysAnExitAndTheOutputIsTheSame) {
@@ -877,11 +878,10 @@ TEST(JitTemplates, HaltsBodyRecordsTheHaltsPositionAfterACompiledReturn) {
 TEST(JitTemplates, TheTopLevelExitTheOtherSuitesPutFirstStillLeavesOnceAndCounts) {
   GLTANG_REQUIRE_JIT_BACKEND();
   // kTopLevelLeaves (jit_harness.h) alone: the top level leaves compiled code once, a counted
-  // exit charged to function 0, and then ends in the interpreter. It is not free: it declares a
-  // global (`leave`, slot 0 of a program that begins with it) and adds its own fuel and polls
-  // (the loop's), on both tiers alike, which the suites that use it count as before. Planted
-  // 162's test (the top-level variables) does not use it, so 162 does not depend on what slot 0
-  // holds.
+  // exit charged to function 0, and then ends in the interpreter. It is not free: it adds its own
+  // fuel and polls (the literal's and the store's), on both tiers alike, which the suites that use
+  // it count as before. (It was a loop over an empty array, which declared a global, until story 10
+  // of spec-tang-host-extensibility compiled iteration.)
   Scenario sc = scenario(kTopLevelLeaves);
   int main_deopts = -2;
   sc.after = [&main_deopts](Context & context) { main_deopts = gltang_vm_jit_test_function_deopts(context.execution, 0); };
@@ -1148,14 +1148,12 @@ TEST(JitTemplates, ValueOperationErrorsAreTheInterpretersWithTheirOrigins) {
   EXPECT_EQ(jit.stats.deopts, 0u) << "every error was made by the interpreter's own operation, called from compiled code";
 }
 
-TEST(JitTemplates, AHostDefinedOperandOfAValueOperationIsARealExitBeforeTheOperation) {
+TEST(JitTemplates, AHostDefinedOperandOfAValueOperationGoesToItsTypeThroughTheHelper) {
   GLTANG_REQUIRE_JIT_BACKEND();
   // A host type's operation is a host callback (an activation record, a handle scope, `in_host`,
-  // and possible re-entry), which spec-template-compiled does not run from inside a compiled
-  // helper; compiling that dispatch is spec-tang-host-extensibility story 10's. Until then each of
-  // these leaves compiled code before the operation, with nothing of it done, and the
-  // interpreter runs it (a type with no operations: the interpreter's answer). Each exit counts
-  // toward the discard limit, as a guard's does, and is not taken for a native-stack exit.
+  // and possible re-entry), which the operation's helper runs from compiled code, as the
+  // interpreter's operation runs it (spec-tang-host-extensibility story 10; a type with no
+  // operations: the interpreter's answer). Nothing leaves: f is charged no exit.
   Boxes boxes;
   struct Case {
     const char * name;
@@ -1185,11 +1183,12 @@ TEST(JitTemplates, AHostDefinedOperandOfAValueOperationIsARealExitBeforeTheOpera
     expect_same(sc, &plain, &jit);
     ASSERT_FALSE(HasFailure()) << c.name;
     EXPECT_EQ(jit.result, plain.result) << c.name;
-    EXPECT_EQ(f_deopts, 3) << c.name << ": one counted exit at each call, charged to f";
-    EXPECT_EQ(jit.stats.exits_counted, 1u + 3u) << c.name << ": the top level's, and f's three";
+    EXPECT_EQ(f_deopts, 0) << c.name << ": f is charged no exit";
+    EXPECT_EQ(jit.stats.exits_counted, 1u) << c.name << ": the top level's only";
     EXPECT_EQ(jit.stats.native_exits_stack, 0u) << c.name << ": not taken for a refused native call";
     // kTopLevelLeaves' empty array is a compiled literal since story 4 (one value call); its loop is the exit.
-    EXPECT_EQ(jit.stats.value_calls, 1u + c.constants) << c.name << ": the operation's helper was never given the host-defined value";
+    EXPECT_EQ(jit.stats.value_calls, 1u + c.constants + 3u) << c.name << ": the operation's helper, once in each call";
+    EXPECT_EQ(jit.stats.custom_calls, 3u) << c.name << ": each given the host-defined value";
   }
 }
 
@@ -1725,13 +1724,13 @@ TEST(JitTemplates, ARawFloatInALiteralOrCastToBoolIsTheDesignedBoxExit) {
   }
 }
 
-TEST(JitTemplates, CastErrorsAreTheInterpretersWithNoExitAndACastOfAHostDefinedOperandLeaves) {
+TEST(JitTemplates, CastErrorsAreTheInterpretersWithNoExitIncludingTheCastOfAHostDefinedOperand) {
   GLTANG_REQUIRE_JIT_BACKEND();
   // A cast of an error (`Not implemented`), of a function, of an array to int and of a host-defined value
   // (`Not supported`, the interpreter's answer: the type has no `cast`), each on a line of its own so each
   // error's origin names it. A host-defined value stored into a literal is a reference (ADOPT copies only
-  // arrays and maps). The cast of the host-defined value to string leaves compiled code first, since its
-  // type's callback may ask for a guest call (host-extensibility story 9): once in each of the two calls.
+  // arrays and maps). The casts of the host-defined value go to its type through the cast helper, from
+  // compiled code (host-extensibility story 10), so nothing leaves.
   Boxes boxes;
   Scenario sc = scenario(
       "function f(e, b) {\n"
@@ -1765,18 +1764,20 @@ TEST(JitTemplates, CastErrorsAreTheInterpretersWithNoExitAndACastOfAHostDefinedO
   for (int line = 2; line <= 6; ++line) {
     EXPECT_NE(jit.errors.find("page:" + std::to_string(line) + "["), std::string::npos) << "line " << line << ": " << jit.errors;
   }
-  EXPECT_EQ(jit.stats.deopts, 2u) << "every other cast was the interpreter's own, called from compiled code";
+  EXPECT_EQ(jit.stats.deopts, 0u) << "every cast was the interpreter's own, called from compiled code";
+  EXPECT_EQ(jit.stats.custom_calls, 4u) << "the two casts of the host-defined value, in each of the two calls";
 }
 
-TEST(JitTemplates, TheTopLevelExitOfTheOtherSuitesIsNowAtItsLoopAfterACompiledEmptyArray) {
+TEST(JitTemplates, TheTopLevelExitOfTheOtherSuitesIsAtItsStoreAfterACompiledArray) {
   GLTANG_REQUIRE_JIT_BACKEND();
-  // kTopLevelLeaves' `[]` is a compiled literal since story 4 (one value call), so its one exit is the
-  // loop's ITER_INIT after it: still one counted exit, charged to function 0.
+  // kTopLevelLeaves' `[null]` is a compiled literal since story 4 (one value call), so its one exit is the
+  // index store into it (store_into_literal; the loop over an empty array until spec-tang-host-extensibility
+  // story 10 compiled iteration): still one counted exit, charged to function 0.
   Scenario sc = scenario(kTopLevelLeaves);
   Outcome plain, jit;
   expect_same(sc, &plain, &jit);
   ASSERT_FALSE(HasFailure());
-  EXPECT_EQ(jit.stats.value_calls, 1u) << "the empty array ran compiled, so the exit is after it";
+  EXPECT_EQ(jit.stats.value_calls, 1u) << "the array ran compiled, so the exit is after it";
   EXPECT_EQ(jit.stats.deopts, 1u);
   EXPECT_EQ(jit.stats.exits_counted, 1u);
 }

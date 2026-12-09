@@ -88,6 +88,31 @@ typedef enum GLTANG_JitFnState {
 } GLTANG_JitFnState;
 
 /** @brief One function's feedback, code and entry slot, in one execution. */
+/**
+ * @brief One inline-cache entry (story 10): what a site's operation on a host-defined value resolved to
+ *   the last time it missed, and the operand types it was for.
+ *
+ * A site is an instruction of a compiled function; its entry is the one at the instruction's offset in
+ * the function's table (GLTANG_JitFn::ic), the position compiled code stores before every native call
+ * (emit_site), so the site number is fixed at compile time. A hit is an operation whose operands are of
+ * the entry's types (the type pointer is the identity: a registry is sealed, and retained by every
+ * execution it is attached to, so a type outlives the execution's compiled code). A hit calls the type's
+ * dispatch directly, past the generic operation's routing (natives.c, site_entry), and with the site's
+ * constants the entry keeps; everything the dispatch decides (the reflection, a decline and the
+ * language's default after it, the error rule) is decided by the same code as on a miss. The cache never
+ * decides semantics, only which function is called.
+ */
+typedef struct GLTANG_JitIc {
+  const struct GLTANG_Type * left;   ///< The type of the operation's custom operand (a binary operator's left one), or NULL when that operand is no instance.
+  const struct GLTANG_Type * right;  ///< A binary operator's right operand's type, or NULL; NULL for every other operation.
+  uint8_t opcode;                    ///< The instruction's opcode (a cast's target in `type_op`): a hit needs it too, so an entry can never be read for another operation.
+  uint8_t type_op;                   ///< A binary operator's ::GLTANG_TypeOp; a cast's ::GLTANG_Cast_Type.
+  uint8_t flags;                     ///< GLTANG_JIT_IC_*.
+} GLTANG_JitIc;
+
+#define GLTANG_JIT_IC_VALID 1u       ///< The entry has been filled.
+#define GLTANG_JIT_IC_ASSIGNMENT 2u  ///< A binary operator's instruction is a compound assignment (gltang_vm_custom_binary_site).
+
 typedef struct GLTANG_JitFn {
   uint32_t polls;
   uint8_t state;       ///< A ::GLTANG_JitFnState.
@@ -103,6 +128,8 @@ typedef struct GLTANG_JitFn {
   GRJIT_EntryFn entry;     ///< Its entry point, once a call through grjit_code_call has not been refused; NULL before.
   uint32_t out_words;      ///< grjit_code_out_words of the code.
   uint32_t parameter_count;
+  GLTANG_JitIc * ic;       ///< The inline cache of the function's sites, one entry per bytecode word, made at the first miss on a host-defined value and kept for the execution (a recompile finds it filled); NULL before, or if it could not be made (then every operation runs the generic path).
+  uint32_t ic_count;       ///< Entries of `ic`: the function's bytecode words.
 } GLTANG_JitFn;
 
 /** @brief The functions of one program an execution has run. */
@@ -133,7 +160,7 @@ typedef enum GLTANG_JitRefusal {
   GLTANG_REFUSAL_PUSH,         ///< The push was refused: depth, memory, an argument error.
   GLTANG_REFUSAL_CALLEE_GUARD, ///< The callee value was not the function the site names.
   GLTANG_REFUSAL_NATIVE_GUARD, ///< The callee value was not the library native the site names.
-  GLTANG_REFUSAL_OPERAND_GUARD ///< An operand of a value operation compiled as a call (`+`, `INDEX`, `SLICE`, `ATTR`) is a host-defined value, whose type's operation (a host callback) no compiled helper runs yet.
+  GLTANG_REFUSAL_OPERAND_GUARD ///< An operation's inline guard failed on an operand that is no host-defined value (whose type's operation the helper would have run): a guard exit at the helper's site.
 } GLTANG_JitRefusal;
 
 /**
@@ -154,7 +181,19 @@ typedef enum GLTANG_JitRefusal {
  * copy of a container `ADOPT` stores (the value); and those of story 4g, given a float compiled
  * code holds raw, as its 64 bits (a native's arguments are integer words on every backend): its
  * `PRINT`, its `+` with a string (the string, the bits and which side the float is on) and its
- * cast to string.
+ * cast to string. And those of spec-tang-host-extensibility story 10, which compiled code calls when an
+ * operand of an operation it does inline is a host-defined value: a binary operator other than `+` (the
+ * opcode and the two operands), unary minus (the operand) and the truth of an instance at `NOT`, `AND`,
+ * `OR`, `JMP_FALSE` and `JMP_TRUE` (the opcode and the operand; the answer is what that instruction
+ * needs, gltang_jit's truth thunk says what), a binary operator one of whose operands compiled code
+ * holds raw (the opcode, the two operands, the raw one as its bits, which side it is on in the id,
+ * and whether the result is held raw too) and a cast to float (the operand). And the instructions story 10
+ * compiles that compiled code did not before: `ITER_INIT` of any value (the value; the answer is the
+ * iterator, or `false` where the loop's value is the error, gltang_jit's iteration thunks say how), the
+ * step of `ITER_NEXT` past compiled code's array path (the iterator), `SET_INDEX` and `SET_ATTR` of a
+ * host-defined container (the flag, the operands; for `SET_ATTR` the name's constant) and the `CALL` of a
+ * value that is a host type's instance or a resumable native, with 0 to 15 arguments (the callee first,
+ * then the arguments, and no execution, as the library calls: sixteen parameters are runtime-jit's limit).
  */
 enum {
   GLTANG_JIT_NATIVE_CALL0 = 0,   ///< ... up to GLTANG_JIT_NATIVE_CALL0 + 15.
@@ -174,8 +213,64 @@ enum {
   GLTANG_JIT_NATIVE_PRINT_FLOAT = 29,
   GLTANG_JIT_NATIVE_CONCAT_FLOAT = 30,
   GLTANG_JIT_NATIVE_FLOAT_STRING = 31,
-  GLTANG_JIT_NATIVE_COUNT = 32
+  GLTANG_JIT_NATIVE_BINARY = 32,
+  GLTANG_JIT_NATIVE_NEG = 33,
+  GLTANG_JIT_NATIVE_TRUTH = 34,
+  GLTANG_JIT_NATIVE_BINARY_RAW_LEFT = 35,
+  GLTANG_JIT_NATIVE_BINARY_RAW_RIGHT = 36,
+  GLTANG_JIT_NATIVE_CAST_FLOAT = 37,
+  GLTANG_JIT_NATIVE_ITER_INIT = 38,
+  GLTANG_JIT_NATIVE_ITER_NEXT = 39,
+  GLTANG_JIT_NATIVE_SET_INDEX = 40,
+  GLTANG_JIT_NATIVE_SET_ATTR = 41,
+  GLTANG_JIT_NATIVE_VALUE_CALL0 = 42,  ///< ... up to GLTANG_JIT_NATIVE_VALUE_CALL0 + 15.
+  GLTANG_JIT_NATIVE_COUNT = 58
 };
+
+/** @brief Whether native `id` takes the execution as its first argument: every template op's but the calls, which have no room for it. */
+#define GLTANG_JIT_NATIVE_TAKES_EXECUTION(id) \
+  ((id) >= GLTANG_JIT_NATIVE_USE && !((id) >= GLTANG_JIT_NATIVE_VALUE_CALL0 && (id) < GLTANG_JIT_NATIVE_VALUE_CALL0 + 16u))
+
+/**
+ * @brief The two words an iteration step answers compiled code besides an element: the loop is over, or
+ *   it is over with an error as its value (the step has made it the statement result). Each has the tag
+ *   no value has (`....1111`, vm_internal.h) and never leaves the instructions that test for it, so it is
+ *   never a value anywhere; above the tag they differ from GLTANG_V_UNWIND (0x0F) and from each other. The
+ *   collector reads neither as a reference (gltang_v_is_object is false for both).
+ */
+#define GLTANG_JIT_ITER_END ((GLTANG_Value)0x1Fu)
+#define GLTANG_JIT_ITER_ERROR ((GLTANG_Value)0x2Fu)
+/** @brief The answer of gltang_jit_iter_next_fast when the iterator is a host type's: its step is the thunk's. */
+#define GLTANG_JIT_ITER_SLOW ((GLTANG_Value)0x3Fu)
+
+/**
+ * @brief The status a value operation's thunk answers when a host callback inside it asked for a guest
+ *   call (spec-tang-host-extensibility story 10): runtime-jit's leave before the call (the thunks that
+ *   may answer it are registered with `GRJIT_NATIVE_MAY_LEAVE_BEFORE`), with the engine's own low bits.
+ *   The pending record is pushed, as the interpreter's operation pushes it, and the operands are where
+ *   the state before the call names them, so the interpreter starts the request and then runs the
+ *   operation again, which finds the record and continues from its step. Not an exit: it is counted in
+ *   `GLTANG_JitStats::request_leaves`, and never toward a discard limit.
+ */
+#define GLTANG_JIT_STATUS_REQUEST (GRJIT_NATIVE_BEFORE | 3u)
+
+/**
+ * @brief The status of an operation on a host-defined value whose result compiled code holds raw (a
+ *   float operation beside a raw float, a cast to float) when the answer is no float: it cannot be held
+ *   raw, so compiled code leaves after the call with it in the result's slot, which the state after the
+ *   call names as a value word, and the interpreter goes on from the next instruction. Designed: counted
+ *   in `GLTANG_JitStats::float_result_leaves`, not in `deopts`, and never toward a discard limit.
+ */
+#define GLTANG_JIT_STATUS_NOT_FLOAT 4u
+
+/**
+ * @brief The status of a helper refused before it did anything: the box of a raw float for a host-defined
+ *   value's operator, which the memory budget refused, or the temporaries `SET_ATTR` holds its operands in.
+ *   A leave before the call (nothing was charged and no callback ran): the exit boxes a raw float from its
+ *   reservation (AD-27), and the interpreter runs the instruction. Counted with the other native status
+ *   leaves (`native_status_deopts`).
+ */
+#define GLTANG_JIT_STATUS_REFUSED (GRJIT_NATIVE_BEFORE | 5u)
 
 /**
  * @brief The elements one `gltang_jit_array_fill` stores, and the pairs one
@@ -237,6 +332,7 @@ typedef struct GLTANG_Jit {
   bool exit_valid;               ///< `exit_fword` was set by the deopt hook of this entry.
   bool test_calls_off;           ///< Test seam: compile no call sites.
   bool test_natives_off;         ///< Test seam: compile no library call or member load (as a backend that refuses natives would).
+  bool test_ic_off;              ///< Test seam: no inline cache: every operation on a host-defined value runs the generic path, and nothing is counted as a hit or a miss.
   bool test_fail_rebuild;        ///< Test seam: the deopt hook's rebuild fails.
   uint64_t test_fail_extend_at;  ///< Test seam: the Nth nonzero extension of the reservation is refused (0: never).
   uint64_t test_fail_pool_at;    ///< Test seam: the top-up of the pool after the Nth nonzero extension is refused (0: never).
@@ -333,10 +429,23 @@ void gltang_jit_flush(GLTANG_Execution * exec);
 void gltang_jit_note_callee_guard(GLTANG_Execution * exec);
 /** @brief The same for the guard of a library call. No GC point. */
 void gltang_jit_note_native_guard(GLTANG_Execution * exec);
-/** @brief The same for the guard of a value operation that its operand is not a host-defined value. No GC point. */
+/** @brief The same for an operation's inline guard whose operand was no host-defined value (the exit at its helper's site). No GC point. */
 void gltang_jit_note_operand_guard(GLTANG_Execution * exec);
-/** @brief Whether `a` or `b` is a host-defined value (1, the refusal noted as gltang_jit_note_operand_guard does) or neither (0): the test before `+`'s slow path. A leaf: no GC point. */
-uint64_t gltang_jit_operands_custom(GLTANG_Execution * exec, uint64_t a, uint64_t b);
+/** @brief Whether `a` or `b` is a host-defined value: 1 or 0, and nothing noted. The test on the slow path of an inline operation, before its helper. A leaf: no GC point. */
+uint64_t gltang_jit_any_custom(uint64_t a, uint64_t b);
+/**
+ * @brief The position word `ITER_INIT` stores beside its iterator, as the interpreter's does: the integer
+ *   0 for an array, null for a host type's iterator (which is how `ITER_NEXT` tells them apart). A leaf.
+ */
+uint64_t gltang_jit_iter_position(uint64_t iterator);
+/**
+ * @brief The interpreter's `ITER_NEXT` over an array: the element at `position`, or GLTANG_JIT_ITER_END
+ *   past the last; GLTANG_JIT_ITER_SLOW when the position is not an integer (a host type's iterator, whose
+ *   step may call back and is the thunk's). Compiled code advances the position after an element. A leaf.
+ */
+uint64_t gltang_jit_iter_next_fast(uint64_t iterator, uint64_t position);
+/** @brief Whether `callee` is a value whose `CALL` compiled code makes through a value-call thunk: an instance of a host type, or a resumable native. A leaf. */
+uint64_t gltang_jit_value_callable(uint64_t callee);
 /**
  * @brief `CLEAR_RESULT` from compiled code: the interpreter's own
  *   `gltang_vm_set_result(exec, null, false)`. It neither allocates in the heap nor polls,

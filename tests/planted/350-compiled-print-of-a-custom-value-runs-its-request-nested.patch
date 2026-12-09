@@ -1,0 +1,17 @@
+# 350 a compiled print of a host-defined value runs its type's request nested
+# defect: the print thunk calls the interpreter's print of an instance with no suspend mode, so a guest
+#   call its type asks for runs as a nested activation (where a template callee is refused) instead of
+#   leaving compiled code before the print
+# caught by: the print-that-asks-for-a-template test at threshold 1 (testCustom_reentry)
+#
+--- a/src/jit/natives.c
++++ b/src/jit/natives.c
+@@ -356,7 +356,7 @@
+   const bool custom = gltang_v_is_custom(value);
+   if (custom) {
+     ++exec->jit_stats.custom_calls;
+-    exec->suspend_mode = 1;
++    /* planted: no suspend mode */
+   }
+   GLTANG_Value result = gltang_vm_op_print(exec, value);
+   exec->standing = false;

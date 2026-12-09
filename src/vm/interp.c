@@ -513,6 +513,23 @@ resume_loop:
               frame = grcore_stack_top(stack);
               LOAD_FRAME();
               break;
+            case GLTANG_JIT_REQUESTED:
+              // A host callback inside an operation asked for a guest call (spec-tang-host-
+              // extensibility story 10). The chain is rebuilt in the state before the operation, the
+              // innermost frame at it with its operands, and the record is pushed: what the
+              // interpreter's own operation leaves at `unwound_or_request`. The request is started
+              // as there (pending_start, with the frame's own place), and the operation runs again
+              // when its value is delivered.
+              frame = grcore_stack_top(stack);
+              LOAD_FRAME();
+              exec->current_function = fidx;
+              exec->current_offset = (uint32_t)pc;
+              if (!pending_start(exec, context, sp)) {
+                goto unwound;
+              }
+              frame = grcore_stack_top(stack);
+              LOAD_FRAME();
+              break;
             case GLTANG_JIT_PAUSED:
               // The paused context holds only interpreter frames.
               exec->state = GLTANG_EXECUTION_PAUSED;

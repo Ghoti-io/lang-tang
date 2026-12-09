@@ -1007,4 +1007,9 @@ void gltang_vm_set_native_switches_unchecked(GLTANG_Execution * execution, bool 
     execution->native_gc_seam = gc_seam;
   }
 }
+
+void gltang_vm_set_jit_ic_off_unchecked(GLTANG_Execution * execution, bool off) {
+  (void)execution;
+  (void)off;
+}
 #endif

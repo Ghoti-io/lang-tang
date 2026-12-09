@@ -352,13 +352,15 @@ static GLTANG_JitStats last_jit_stats;
  * interpreter would read as a ratio of 1.0; this makes it abort. */
 typedef enum { POL_NORMAL, POL_EXPECTED, POL_COUNTED, POL_DECLINED, POL_REMEMBERED } Policy;
 /* The first statement of every program whose row is checked against a policy: an unconditional exit
- * (an empty array literal, and the loop's ITER_INIT once arrays are compiled; nothing is printed and no
- * error made) where the top level leaves compiled code, once, counted. Until spec-template-compiled
+ * (a store into an array literal, which compiled code never makes; nothing is printed and no error made)
+ * where the top level leaves compiled code, once, counted. (It was a loop over an empty array literal until
+ * spec-tang-host-extensibility story 10 compiled iteration over every value, as tests/jit_harness.h's
+ * kTopLevelLeaves did.) Until spec-template-compiled
  * story 2 the top level left at its first function declaration, a global store, which is compiled now;
  * the policies, their figures and planted 78 are written for that one exit, and this puts it back where
  * it was (every one of these programs begins with its declaration). The template rows do not use it:
  * they have a policy of their own (want_template). */
-#define BENCH_TOP_LEAVES "for (leave : []) { } "
+#define BENCH_TOP_LEAVES "[null][0] = null; "
 typedef struct {
   int active;
   int compiled; /* 0 interpreted, 1 compiled, 2 declined */
@@ -1334,6 +1336,46 @@ static uint64_t custom_make_run(uint64_t iterations, double * elapsed) {
   have_expected_integer = 0;
   return sink;
 }
+
+#ifdef GLTANG_WITH_JIT
+/*
+ * The same loops compiled at their first poll (story 10): the add and the attribute read are made by the
+ * type's operation from compiled code, through the inline cache, with no exit. A row that left compiled code,
+ * or ran no operation of the type there, aborts: it would be the interpreter's figure under the compiled
+ * row's name.
+ */
+static void setup_custom_jit_on(GLTANG_Execution * execution) {
+  setup_custom(execution);
+  if (gltang_execution_set_jit_threshold(execution, 1) != GLTANG_OK) {
+    setup_failed("the JIT threshold");
+  }
+}
+
+static void require_compiled_custom(void) {
+  if (last_jit_stats.functions_compiled == 0 || last_jit_stats.entries == 0 || last_jit_stats.custom_calls == 0 || last_jit_stats.ic_hits == 0
+      || last_jit_stats.deopts != 0) {
+    setup_failed("a compiled host-type row that left compiled code or made no host operation there");
+  }
+}
+
+static uint64_t custom_add_compiled_run(uint64_t iterations, double * elapsed) {
+  have_expected_integer = 1;
+  expected_integer = 1001;
+  uint64_t sink = run_source_with("use money; m = money(1); for (i = 0; i < 1000; i += 1) { m = m + 1; } m.amount;", iterations, elapsed, GLTANG_KIND_INTEGER, 0, setup_custom_jit_on);
+  have_expected_integer = 0;
+  require_compiled_custom();
+  return sink;
+}
+
+static uint64_t custom_attr_compiled_run(uint64_t iterations, double * elapsed) {
+  have_expected_integer = 1;
+  expected_integer = 7000;
+  uint64_t sink = run_source_with("use money; m = money(7); n = 0; for (i = 0; i < 1000; i += 1) { n += m.amount; } n;", iterations, elapsed, GLTANG_KIND_INTEGER, 0, setup_custom_jit_on);
+  have_expected_integer = 0;
+  require_compiled_custom();
+  return sink;
+}
+#endif
 
 /*
  * The cases of spec-tang-host-extensibility story 6. The first four run on any
@@ -3118,6 +3160,10 @@ static const Case cases[] = {
     {"custom-attribute-read-1000", custom_attr_run, 2000u, 5u},
     {"custom-map-attribute-read-1000", custom_map_attr_run, 5000u, 5u},
     {"custom-make-1000", custom_make_run, 2000u, 5u},
+#ifdef GLTANG_WITH_JIT
+    {"custom-add-1000-compiled", custom_add_compiled_run, 2000u, 5u},
+    {"custom-attribute-read-1000-compiled", custom_attr_compiled_run, 2000u, 5u},
+#endif
     {"builtin-truth-tests-1000", builtin_truth_run, 3000u, 5u},
     {"array-for-1000", array_for_run, 3000u, 5u},
     {"string-attribute-read-1000", string_attr_run, 5000u, 5u},

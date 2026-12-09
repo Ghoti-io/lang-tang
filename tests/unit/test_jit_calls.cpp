@@ -274,16 +274,17 @@ TEST(JitCalls, ACalleeOperandTwoPathsProduceDifferentlyIsNeverACompiledCallSite)
   };
   for (const auto & shape : shapes) {
     const std::string callee = shape.second;
-    // `drive` must itself leave compiled code before it calls `t`, as it did when `%` was an exit, and
-    // later an array literal: both are compiled now (spec-runtime-float story 7, spec-template-compiled
-    // story 4), so `drive` begins with a loop over an empty array, whose ITER_INIT is an exit, and still
-    // reaches `t` from the interpreter. This is a workaround: the assertions below on `calls` and
-    // `deopts` say that the exit happens. If `ITER_INIT` is compiled, change it to another instruction
-    // that still exits, or these fail.
+    // `drive` must itself leave compiled code before it calls `t`, as it did when `%` was an exit, then
+    // an array literal, then a loop: each is compiled now (spec-runtime-float story 7, spec-template-
+    // compiled story 4, spec-tang-host-extensibility story 10), so `drive` begins with an index store into
+    // an array literal, which is an exit (store_into_literal), and still reaches `t` from the
+    // interpreter. This is a workaround: the assertions below on `calls` and `deopts` say that the exit
+    // happens. If an index store into an array is compiled, change it to another instruction that still
+    // exits, or these fail.
     auto program = [&](const std::string & call) {
       return "function f(x) { return x + 1; }\nfunction g(x) { return x + 2; }\n"
              "function t(c, x) { return " + call + "; }\n"
-             "function drive(n) { for (leave : []) { } s = 0; for (i = 0; i < n; i += 1) { s = s + t([true, false][i - (i / 2) * 2], i); } return s; }\n" +
+             "function drive(n) { [null][0] = null; s = 0; for (i = 0; i < n; i += 1) { s = s + t([true, false][i - (i / 2) * 2], i); } return s; }\n" +
              std::string(kTopLevelLeaves) + "print(drive(30));\n";  // drive is entered by the interpreter
     };
     // The control: one named callee, a compiled call site.

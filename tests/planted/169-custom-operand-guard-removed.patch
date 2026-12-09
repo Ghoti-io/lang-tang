@@ -1,18 +1,19 @@
 # 169 the test for a host-defined operand of a value operation is gone
-# defect: compiled code calls the helper of `ATTR`, `INDEX`, `SLICE` and `+` with a host-defined
-#   operand, instead of leaving for the interpreter before the operation
-# caught by: the host-defined operand of each value operation, whose counted exits and helper
-#   calls are exact (testJit_templates, JitTemplates.AHostDefinedOperand*)
+# defect: compiled code gives the helper of a value operation (INDEX, SLICE, a binary operator, a store)
+#   any operand, instead of leaving for one that is no host-defined value: the interpreter's operation
+#   runs in the helper and the guard exit it was is lost
+# caught by: an operand that is no instance keeps its exit, with exact counted exits (testJit_custom)
 #
---- a/src/jit/build.c
-+++ b/src/jit/build.c
-@@ -2183,6 +2183,9 @@
-  * callee pauses on both tiers.
-  */
- static void guard_not_custom(Ctx * c, uint32_t i, uint32_t d, uint32_t pos) {
-+  if (c->exec) {
-+    return;  /* planted: no test for a host-defined operand */
-+  }
-   GRJIT_VReg * t = c->tmp;
-   GRJIT_BlockId object, custom, go_on;
-   new_block(c, &object);
+--- a/src/jit/helpers.c
++++ b/src/jit/helpers.c
+@@ -62,7 +62,9 @@
+ }
+ 
+ uint64_t gltang_jit_any_custom(uint64_t a, uint64_t b) {
+-  return gltang_v_is_custom(a) || gltang_v_is_custom(b);
++  (void)a;
++  (void)b;
++  return 1;  /* planted: every operand is given to the helper */
+ }
+ 
+ uint64_t gltang_jit_iter_position(uint64_t iterator) {

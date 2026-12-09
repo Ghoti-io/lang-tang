@@ -1082,11 +1082,28 @@ static bool compound_assignment(const GLTANG_Execution * exec) {
   return (GLTANG_INSTRUCTION_A(fn->code[exec->current_offset]) & 1u) != 0;
 }
 
-GLTANG_Value gltang_vm_custom_binary(GLTANG_Execution * exec, GLTANG_Opcode opcode, GLTANG_Value a, GLTANG_Value b) {
+bool gltang_vm_custom_binary_site(const GLTANG_Execution * exec, GLTANG_Opcode opcode, uint8_t * type_op, bool * is_assignment) {
   GLTANG_TypeOp op;
   if (!op_of(opcode, &op)) {
+    return false;
+  }
+  *type_op = (uint8_t)op;
+  // A comparison is never an assignment (the compiler gives it operand 0).
+  *is_assignment = op <= GLTANG_TYPE_OP_MODULO && compound_assignment(exec);
+  return true;
+}
+
+GLTANG_Value gltang_vm_custom_binary(GLTANG_Execution * exec, GLTANG_Opcode opcode, GLTANG_Value a, GLTANG_Value b) {
+  uint8_t op;
+  bool is_assignment;
+  if (!gltang_vm_custom_binary_site(exec, opcode, &op, &is_assignment)) {
     return MAKE_ERROR(GLTANG_ERROR_NOT_SUPPORTED);
   }
+  return gltang_vm_custom_binary_resolved(exec, op, is_assignment, a, b);
+}
+
+GLTANG_Value gltang_vm_custom_binary_resolved(GLTANG_Execution * exec, uint8_t type_op, bool is_assignment, GLTANG_Value a, GLTANG_Value b) {
+  const GLTANG_TypeOp op = (GLTANG_TypeOp)type_op;
   if (op != GLTANG_TYPE_OP_EQUAL && op != GLTANG_TYPE_OP_NOT_EQUAL) {
     // An error operand is the value, and the type is not asked, as a string's
     // `+` gives its error operand (a custom value is never an error, so at
@@ -1101,8 +1118,6 @@ GLTANG_Value gltang_vm_custom_binary(GLTANG_Execution * exec, GLTANG_Opcode opco
       return gltang_vm_stands_for_error(a) ? a : b;
     }
   }
-  // A comparison is never an assignment (the compiler gives it operand 0).
-  bool is_assignment = op <= GLTANG_TYPE_OP_MODULO && compound_assignment(exec);
   // Both operands are held across both calls, and read from the temporaries
   // after each (a call can collect, and a collection can move them).
   size_t mark = gltang_vm_temp_mark(exec);

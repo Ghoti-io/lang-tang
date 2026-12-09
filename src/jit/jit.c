@@ -205,6 +205,7 @@ void gltang_jit_release(GLTANG_Execution * exec) {
         grcore_code_release(fns[f].code);
         fns[f].code = NULL;
       }
+      gcu_allocator_free(GLTANG_JIT_ALLOCATOR(exec), fns[f].ic);
     }
     gcu_allocator_free(GLTANG_JIT_ALLOCATOR(exec), fns);
   }
@@ -633,7 +634,10 @@ GLTANG_JitExit gltang_jit_enter(GLTANG_Execution * exec, GRCORE_Context * contex
         // A native's status (counted by the deopt hook): an unwind in progress ends
         // the run as a poll's does, anything else leaves the interpreter to go on
         // after the call, with its value in place.
-        result = (uint32_t)cause == GRJIT_NATIVE_UNWIND ? GLTANG_JIT_UNWOUND : GLTANG_JIT_DEOPTED;
+        // A host callback's request leaves in the state before its operation: the interpreter
+        // starts the request, then runs the operation again (GLTANG_JIT_REQUESTED).
+        result = (uint32_t)cause == GRJIT_NATIVE_UNWIND ? GLTANG_JIT_UNWOUND
+          : (uint32_t)cause == GLTANG_JIT_STATUS_REQUEST ? GLTANG_JIT_REQUESTED : GLTANG_JIT_DEOPTED;
       }
       else {
         ++exec->jit_stats.refused_unwinds;
@@ -701,6 +705,13 @@ void gltang_vm_set_jit_test_switches_unchecked(GLTANG_Execution * execution, boo
  * nested-activation GC point of AD-17 that the heap's own torture mode does not
  * reach. Declared in vm/test_hooks.h.
  */
+/** For the tests only: turns the inline cache off, the control its on/off test compares with. Declared in vm/test_hooks.h. */
+void gltang_vm_set_jit_ic_off_unchecked(GLTANG_Execution * execution, bool off) {
+  if (execution && execution->jit) {
+    execution->jit->test_ic_off = off;
+  }
+}
+
 void gltang_vm_set_native_switches_unchecked(GLTANG_Execution * execution, bool natives_off, bool gc_seam) {
   if (!execution) {
     return;

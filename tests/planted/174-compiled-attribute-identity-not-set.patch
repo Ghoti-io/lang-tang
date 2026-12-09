@@ -6,13 +6,13 @@
 #
 --- a/src/jit/natives.c
 +++ b/src/jit/natives.c
-@@ -292,8 +292,7 @@
+@@ -481,8 +481,7 @@
    GLTANG_Execution * exec = execution_from(context, execution);
    exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_ATTR];
    ++exec->jit_stats.value_calls;
 -  // A retag (`.html` and the others) and `.render` poll inside, at the `ATTR`.
 -  exec->standing = true;
 +  /* planted: the attribute does not stand */
-   GLTANG_Value result = attribute(exec, container, constant);
-   exec->standing = false;
-   return finished(exec, result, false);
+   bool hit = false;
+   if (gltang_v_is_custom(container)) {
+     ++exec->jit_stats.custom_calls;

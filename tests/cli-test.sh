@@ -145,6 +145,14 @@ if "$TANG" --jit-threshold 1 -e '1' >/dev/null 2>&1; then
   printloop='function f(n) { i = 0; while (i < n) { r = print(i); i = i + 1; } return i; } f(5);'
   compiled_prints="$(field_of "compiled prints" "$(jit_line -e "$printloop")")"
   check "--jit-stats: the prints of a compiled loop are compiled" "yes" "$([ "${compiled_prints:-0}" -gt 0 ] && echo yes || echo "no ($compiled_prints)")"
+  # A loop over an array is compiled, and leaves compiled code nowhere (spec-tang-host-extensibility
+  # story 10); the line ends with that story's counters, none of which a program of built-in values moves.
+  forloop='function f(a) { s = 0; for (x : a) { for (y : [x, x]) { s = s + y; } } return s; } print(f([1, 2, 3]) + f([4]));'
+  for_line="$(jit_line -e "$forloop")"
+  check "--jit-stats: a compiled for loop leaves nowhere" "0 0" "$(field_of deopts "$for_line") $(field_of "exits counted" "$for_line")"
+  check "--jit-stats: the host-value counters are on the line, at zero" "0 0 0 0 0 0" \
+    "$(field_of "host value operations" "$for_line") $(field_of "request leaves" "$for_line") $(field_of "helper float boxes" "$for_line") $(field_of "float result leaves" "$for_line") $(field_of "cache hits" "$for_line") $(field_of "cache misses" "$for_line")"
+  check "--jit-stats: the compiled for loop's output is the interpreter's" "$("$TANG" -e "$forloop")" "$("$TANG" --jit-threshold 1 -e "$forloop")"
 fi
 status "--native-stack without a number exits 2" 2 "$TANG" --native-stack
 status "--native-stack with a word exits 2" 2 "$TANG" --native-stack many -e 1

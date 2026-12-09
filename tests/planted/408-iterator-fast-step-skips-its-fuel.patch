@@ -1,0 +1,16 @@
+# 408 the fast step of a compiled loop over an array charges no fuel
+# defect: emit_iter_next's fast path does not add ITER_NEXT's cost
+# caught by: the iteration programs of the custom-type corpus, whose fuel is the interpreter's
+#   (testJit_custom)
+#
+--- a/src/jit/build.c
++++ b/src/jit/build.c
+@@ -2505,7 +2505,7 @@
+   c->open = false;
+ 
+   set_block(c, fast);
+-  add_fuel(c, gltang_opcode_cost_table[GLTANG_OP_ITER_NEXT]);
++  /* planted: no fuel */
+   flush_cost(c);
+   cmp(c, GRJIT_CMP_EQ, t[TMP_C], V(t[TMP_R]), I((int64_t)GLTANG_JIT_ITER_END));
+   B(grjit_builder_br_if(c->b, V(t[TMP_C]), c->block[over], element));

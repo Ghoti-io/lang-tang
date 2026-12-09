@@ -1,0 +1,18 @@
+# 404 a compiled loop whose step fails jumps where the loop ends normally
+# defect: iter_error_target is the loop's exit target, whose CLEAR_RESULT then clears the error that
+#   is the loop's value
+# caught by: the iteration error as the program's value, in the custom-type corpus, the same on both
+#   tiers (testJit_custom)
+#
+--- a/src/jit/build.c
++++ b/src/jit/build.c
+@@ -983,7 +983,8 @@
+  * is at its exit (`t`), so the error stays the loop's value, as the interpreter's `ITER_NEXT` steps over it.
+  */
+ static uint32_t iter_error_target(const Ctx * c, uint32_t t) {
+-  return t + 1u < c->fn->code_count && GLTANG_INSTRUCTION_OP(c->fn->code[t]) == GLTANG_OP_CLEAR_RESULT ? t + 1u : t;
++  (void)c;
++  return t;  /* planted: the loop's exit target */
+ }
+ 
+ /**

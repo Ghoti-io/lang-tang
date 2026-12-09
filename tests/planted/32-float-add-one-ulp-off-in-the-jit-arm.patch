@@ -9,7 +9,7 @@
 #
 --- a/src/jit/build.c
 +++ b/src/jit/build.c
-@@ -1524,6 +1524,15 @@
+@@ -3090,6 +3090,15 @@
          }
          GRJIT_OpKind fk = op == GLTANG_OP_ADD ? GRJIT_OP_FADD : op == GLTANG_OP_SUB ? GRJIT_OP_FSUB : op == GLTANG_OP_MUL ? GRJIT_OP_FMUL : GRJIT_OP_FDIV;
          B(grjit_builder_binary(c->b, fk, c->stack_f[d - 2u], V(fa), V(fb)));
@@ -23,5 +23,5 @@
 +          B(grjit_builder_unary(c->b, GRJIT_OP_REINTERPRET, r, V(t[TMP_X])));
 +        }
          add_fuel(c, cost);
-         break;
-       }
+         if (slow_path) {
+           end_raw_slow_path(c, i, d, op, slow, true);

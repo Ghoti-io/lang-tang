@@ -1125,6 +1125,9 @@ GLTANG_Value gltang_vm_map_attr_fast(const GLTANG_Execution * exec, GLTANG_Value
 /** @brief The attribute rule on a name given as bytes. */
 GLTANG_Value gltang_vm_op_attr_named(GLTANG_Execution * exec, GLTANG_Value container, const char * name, size_t length);
 GLTANG_Value gltang_vm_op_slice(GLTANG_Execution * exec, GLTANG_Value container, unsigned flags, const GLTANG_Value * parts);
+
+/** @brief A slice's three parts from the ones present (`flags` bit k: part k is in `parts`, in order); an absent one is null. Reads only. */
+void gltang_vm_slice_parts(unsigned flags, const GLTANG_Value * parts, GLTANG_Value values[3]);
 GLTANG_Value gltang_vm_op_set_index(GLTANG_Execution * exec, GLTANG_Value container, GLTANG_Value index, GLTANG_Value v, bool adopt);
 GLTANG_Value gltang_vm_op_set_attr(GLTANG_Execution * exec, GLTANG_Value container, GLTANG_Value name, GLTANG_Value v, bool adopt);
 GLTANG_Value gltang_vm_op_adopt(GLTANG_Execution * exec, GLTANG_Value v);
@@ -1178,6 +1181,30 @@ GLTANG_Value gltang_vm_weak_cell_make(GLTANG_Execution * exec, GLTANG_Value targ
  *   nothing on a built-in path carries it. A GC point.
  */
 GLTANG_Value gltang_vm_custom_binary(GLTANG_Execution * exec, GLTANG_Opcode op, GLTANG_Value a, GLTANG_Value b);
+
+/**
+ * @brief What gltang_vm_custom_binary reads of the instruction being executed
+ *   before it calls anything: the type operation `op` maps to, and whether the
+ *   instruction is a compound assignment. Both are constants of the site, so an
+ *   inline cache keeps them (story 10, src/jit/natives.c).
+ * @return false for an opcode that is no binary operator (the dispatch's
+ *   `Not supported`); nothing is written then.
+ */
+bool gltang_vm_custom_binary_site(const GLTANG_Execution * exec, GLTANG_Opcode op, uint8_t * type_op, bool * is_assignment);
+
+/**
+ * @brief gltang_vm_custom_binary after it has read the site's constants
+ *   (gltang_vm_custom_binary_site): the error rule, the reflection rule and the
+ *   language's defaults, the one implementation of both. A GC point.
+ */
+GLTANG_Value gltang_vm_custom_binary_resolved(GLTANG_Execution * exec, uint8_t type_op, bool is_assignment, GLTANG_Value a, GLTANG_Value b);
+
+/**
+ * @brief `v as <type>` for a custom `v`: what gltang_vm_op_cast does for every
+ *   instance (its kind is custom whatever its flags): the type's cast, then the
+ *   language's default for a decline. A GC point.
+ */
+GLTANG_Value gltang_vm_op_custom_cast(GLTANG_Execution * exec, GLTANG_Value v, GLTANG_Cast_Type type);
 
 /**
  * @brief Equality of an element pair inside a container comparison, where one

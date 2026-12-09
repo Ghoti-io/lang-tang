@@ -9,7 +9,7 @@
 #
 --- a/src/jit/build.c
 +++ b/src/jit/build.c
-@@ -514,12 +514,7 @@
+@@ -679,12 +679,7 @@
      case GLTANG_OP_CALL:
        set_stack_kind(c, (uint32_t)d - 1u - a, KIND_REF);
        break;
@@ -20,6 +20,6 @@
 -      set_stack_kind(c, (uint32_t)d - 1u - ((a & 1u) + ((a >> 1) & 1u) + ((a >> 2) & 1u)), KIND_REF);
 -      break;
 +    /* planted: no entry for INDEX and SLICE */
-     // Instructions with no effect on a kind: they pop, jump or leave.
-     case GLTANG_OP_POLL:
-     case GLTANG_OP_LINE:
+     case GLTANG_OP_ITER_INIT:  // the iterator and its position in the hidden locals, the answer for the jump
+       set_local_kind(c, a, KIND_REF);
+       set_local_kind(c, a + 1u, KIND_REF);

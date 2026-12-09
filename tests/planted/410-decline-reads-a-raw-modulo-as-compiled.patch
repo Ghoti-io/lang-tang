@@ -1,0 +1,18 @@
+# 410 the static decline reads a modulo beside a raw float as compiled
+# defect: compile judges the static decline without reading `%` beside a raw float as the box exit it is
+#   for every built-in operand, so a loop-free function that ends there on every path is compiled and
+#   leaves at every call instead of being declined
+# caught by: the loop-free function ending at a modulo beside a raw float, declined (testJit_custom), and
+#   the bench's float-exit-mod rows
+#
+--- a/src/jit/build.c
++++ b/src/jit/build.c
+@@ -3669,7 +3669,7 @@
+   // function is not declined): a function that ends there on every path leaves at every call unless
+   // its operand is an instance, and an instance's `%` is its type's in the interpreter too, with no exit.
+   if (!c->back_branch && c->custom_mod) {
+-    c->mod_box_view = true;
++    c->mod_box_view = false;  /* planted: judged in the compiled view */
+     result = analyse(c);
+     if (result == GLTANG_OK && !declines_expected(c, n)) {
+       c->mod_box_view = false;

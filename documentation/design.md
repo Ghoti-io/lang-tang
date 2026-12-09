@@ -1314,7 +1314,7 @@ does with a request:
 | Caller | Reached from | A request |
 | --- | --- | --- |
 | `reflect` through `gltang_vm_custom_binary` | the binary and comparison instructions with a custom operand (interpreter) | suspends |
-| the same, and the cast, print and attribute operations | the helpers compiled code calls (`natives.c`), after a guard that exits for a custom operand (`guard_not_custom`, `guard_neither_custom`: `+`, `INDEX`, `SLICE`, `ATTR`, and since the review of story 9 a cast to bool or string and `PRINT`, which before it called the interpreter's cast and print with the instance, so a request there ran nested where the interpreter suspends) | nested (not reached: the exit comes first) |
+| the same, and every other operation above with a custom operand | the helpers compiled code calls (`natives.c`), with the interpreter's suspend mode (story 10: "Host-defined values in compiled code", under the baseline JIT) | leaves compiled code before the operation, then suspends in the interpreter |
 | `gltang_vm_custom_element_equal` | `==` on arrays and maps, per element (`container.c`) | nested |
 | `unary_like`: negate, attribute get and set, index get and set, slice | `NEG`, `ATTR`, `SET_ATTR`, `INDEX`, `SET_INDEX`, `SLICE` | suspends |
 | `unary_like`: attribute get | `use a.b` (`gltang_vm_resolve`, `libvalue.c`) | nested |
@@ -1341,15 +1341,15 @@ a statistic (`nested_requests`) counts them. The corpus test asserts it is zero 
 state has no public statistics to put it beside, and making one is a decision about that API, not this
 protocol's.
 
-**Compiled code and the JIT.** A call of a resumable member and every operation with a custom operand leave
-compiled code (`guard_not_custom`, the resumable flag at the member); the interpreter is the only tier that
-services a request, and a request that arrives from a compiled helper runs nested. The review of story 9
-found two helpers with no guard, a cast (to bool, to string, and to int of what is not a number) and
-`PRINT`, which called the interpreter's cast and print with the instance: a request there ran nested, so a template callee was refused, a pause in
-the callee was an unwind, and nothing ran the cast again to see what the callee changed. Both now leave
-first, as the others do (the exit is a counted one, as theirs are). The
-differential of the fixtures (JIT on against off) gives identical answers, output and errors, and no
-`JIT=yes` statistic gains an exit kind.
+**Compiled code and the JIT.** Until story 10 a call of a resumable member and every operation with a custom
+operand left compiled code first (a counted exit), so that only the interpreter met a request. (The review of
+story 9 found two helpers, a cast and `PRINT`, that called the interpreter's with the instance and so ran a
+request nested, where a template callee is refused and a pause is an unwind; planted 350 and 351 kept them
+honest, and now keep the suspend mode in them.) Story 10 makes those operations from compiled code with the
+interpreter's suspend mode, and a request is a designed leave before the operation, after which the
+interpreter is again the tier that services it: "Host-defined values in compiled code", under the baseline
+JIT. The differential of the fixtures (JIT on against off) still gives identical answers, output and
+errors.
 
 **Snapshots.** A pause with records open round-trips. A record is a heap object whose slots are values and
 whose other fields are numbers (frame offsets the restored guest stack gives the same meaning, an index into
@@ -2990,15 +2990,11 @@ allocations in the temporaries, as they do for the interpreter, and only `ATTR`,
 first, holds its container there itself (planted 168, seen only under relocation: the frame state keeps
 the container alive where it was, so a collector that does not move sees nothing wrong).
 
-*Host-defined operands stay exits.* An operand of the custom kind is tested before the call (a non-null
-pointer whose first word is `GLTANG_OBJ_CUSTOM`) and leaves with the state before the operation: the
-container of `ATTR`, `INDEX` and `SLICE`, either side of `+`. The vm functions the thunks call would
-hand such a value to its type themselves; what keeps it out is that the type's operation is a host
-callback (an activation record, a handle scope, `in_host`, and a callback that may later re-enter guest
-code), which this spec does not run from inside a compiled helper, so the interpreter runs the
-operation. The exit is a real one and counts toward the discard limit; the deopt hook tells it from a
-native-stack refusal at the same site by the refusal the test leaves (`GLTANG_REFUSAL_OPERAND_GUARD`).
-Compiling that dispatch is `spec-tang-host-extensibility` story 10's.
+*Host-defined operands* (as this story left them) were exits: an operand of the custom kind was tested
+before the call and left with the state before the operation, a counted exit, because the type's
+operation is a host callback that may ask for guest code, which nothing then ran from inside a compiled
+helper. `spec-tang-host-extensibility` story 10 sends them to their type through the same helpers:
+"Host-defined values in compiled code", below.
 
 *Raw floats.* (As story 3 left them; story 4g compiled the concatenations, below, "A raw float's
 text".) No thunk is given a raw float. `INDEX` and `SLICE` with a raw operand are the designed
@@ -3325,7 +3321,8 @@ four places, each repaired where it was paid by code that is not a template op:
 - *`+`'s slow path in every compiled function that adds* (`fcc31e0`): the test that neither operand is
   a host-defined value was two inline tests, four blocks and two exits each with its frame state, which
   every compile of a function with a `+` paid (`fib`'s compile grew by a quarter). It is one call of a
-  no-GC leaf (`gltang_jit_operands_custom`) and one exit; the leaf sits beside the slow path's call of
+  no-GC leaf (`gltang_jit_operands_custom`, now `gltang_jit_any_custom`, whose true answer story 10 sends to
+  the helper instead of the exit) and one exit; the leaf sits beside the slow path's call of
   the interpreter's `+`, which costs far more. The rest of that growth is the slow path itself (the
   native call with its two states and the join), which is what compiling a concatenation is.
 - *A template's compile* (`786b630` onward, the spec's purpose): `run-template-call-200` compiles its
@@ -3860,11 +3857,108 @@ be a value word, a heap object or an error, so no later story removes it without
 | A comparison of a raw float with `null` or a string | the interpreter answers (false, true, or "not supported"); compiled code compares numbers only, so the unbox guard fails (counted as a guard exit) | unimplemented for `null` (the answer is constant), structural for a string (the error is an object) |
 
 `%` of two small integers, `/` of two small integers, and `+ - * /`, the six comparisons, unary minus and
-the two casts over raw operands are compiled and are not in the table.
+the two casts over raw operands are compiled and are not in the table, and so is every operation on a
+host-defined value, a loop over any value, and a store into an instance (story 10, next section).
 
 The first row is the one with a price, and "Floats, measured" measures it: a function that ends in a float
 return (or a print of one) exits at that instruction at every call. That exit is designed, does not count
 toward the discard limit, and a function with no loop whose every path ends there is declined at the compile.
+
+### Host-defined values in compiled code (spec-tang-host-extensibility story 10)
+
+Every operation on a host-defined value is made from compiled code, with no exit: each binary operator and
+comparison (with reflection), unary minus, the truth tests (`NOT`, `JMP_FALSE`, `JMP_TRUE`, `AND`, `OR`),
+attribute and index get and set, slice, cast, print, a `CALL` of an instance, and iteration. An operation
+that leaves for an operand of a built-in kind still leaves as it did; the test is one no-GC leaf call
+(`gltang_jit_any_custom`), and an operand it does not pass is the operation's counted guard exit, so no exit
+count outside host-defined values changed.
+
+*The dispatch.* The helper of each operation (`natives.c`) is the interpreter's own function for it, called
+standing at the instruction (`exec->standing`), with its fuel charged once, and with the interpreter's
+suspend mode, `suspend_mode = 1` ("made at an instruction"). The story's text named a mode 2 for "compiled:
+leave before"; the build uses 1, because a compiled operation is exactly an instruction's operation and 2 is
+already the mode of a call a pending record waits for (`pending_step`). Nothing the interpreter decides is
+decided again: answers, declines and the language's defaults after them, reflection, the error rule.
+
+*A request is a leave before the operation.* When the type's callback asks for a guest call, the pending
+record is pushed as the interpreter's would be, and the helper answers `GLTANG_JIT_STATUS_REQUEST`, which
+carries runtime-jit's `GRJIT_NATIVE_BEFORE`: compiled code leaves with the frame state before the call, the
+deopt hook rebuilds the chain at the instruction, and the interpreter starts the guest call and then runs the
+instruction again, which finds its record and continues from the step it holds (the fuel the step already
+paid is taken back, as for an interpreted instruction run again, so the total is the interpreter's). The
+callee of the request runs as the interpreter starts it, and a compiled callee enters compiled code at its
+call. A request leave is designed: it is not in `deopts`, it never counts toward the discard limit, and it
+is counted on its own (`request_leaves`). The rest of that activation is the interpreter's, because nothing
+enters compiled code in the middle of a function (no on-stack entry, "What is not done"); its next call
+enters compiled code again. Forty calls of a function whose `+` asks for guest code each time are forty
+leaves, none counted and the function never discarded (testJit_custom).
+
+*Raw floats (AD-27).* A raw float beside an instance is boxed by the helper (`thunk_binary_raw`, a GC point
+inside the native, with the other operand held as a temporary), not by an exit (`helper_float_boxes`). A
+box the memory budget refuses leaves before the call (`GLTANG_JIT_STATUS_REFUSED`), where the exit boxes from
+its reservation and the interpreter runs the operation; nothing was charged then. Where compiled code holds
+the operation's value raw (`a * 0.5` is a float operation to the analysis) and the type answers something
+that is no float, compiled code leaves after the call with the answer in the slot
+(`GLTANG_JIT_STATUS_NOT_FLOAT`, counted in `float_result_leaves`, designed and never toward the limit), and
+the interpreter goes on from the next instruction. `INDEX`, `SLICE`, a `CALL` argument and the stores with a
+raw float operand remain the designed box exits they were (`reads_raw`): their value goes into a container
+or a callee as a value word, which only an allocation makes. `%` beside a raw float is integers-only for every built-in operand
+(the box exit and "not supported"), so it is compiled only for an instance, through the raw helper
+(`emit_raw_mod`). The static decline still judges it as the exit: where the walk reached such a `%`, a
+loop-free function is analysed again with it read as the box exit, and is declined if every path then ends
+at one, as before this story (the bench's `float-exit-mod` rows hold it to that); an instance's `%` in a
+declined function is its type's in the interpreter, with no exit.
+
+*Iteration.* `ITER_INIT` and `ITER_NEXT` are compiled for every value, because `for (x : instance)` could not
+avoid an exit otherwise. `ITER_INIT` is a helper: an array is its own iterator, an instance's
+`iterator_begin` runs as the interpreter's, and anything else is the interpreter's error as the loop's
+value. The iterator is kept in the loop's hidden local and its position in the next one: a small integer for
+an array, null otherwise. A step of an array is a no-GC leaf (`gltang_jit_iter_next_fast`) that reads the
+length at every step, as the interpreter does, and answers the element or a sentinel; any other iterator's
+step is the helper. The sentinels are words with the value tag `1111`, which no value has: `ITER_END` 0x1F,
+`ITER_ERROR` 0x2F, `ITER_SLOW` 0x3F. An error step jumps past the loop exit's `CLEAR_RESULT`
+(`iter_error_target`), so the error is the loop's value as it is in the interpreter.
+
+*Calls and stores.* A `CALL` whose callee the declarations do not name (k < 0) is tested when it runs
+(`gltang_jit_value_callable`): an instance or a resumable native goes through the value-call thunk (an
+instance's `call`, or the native as the interpreter calls it, each with the suspend mode, so a request is a
+leave before the call), and anything else is the exit it was. So a resumable native's `CALL` is no longer an
+exit. `SET_INDEX` and `SET_ATTR` are compiled for an instance and remain the counted exit for any other
+container; a store into an array or map literal (the container's producer is an `ARRAY` or `MAP`
+instruction, `store_into_literal`) is the unconditional exit, which also ends the walk, so what follows is not
+compiled and the static decline does not take a function that starts with one. (The other suites' top level
+relies on that: `kTopLevelLeaves`, `tests/jit_harness.h`.)
+
+*The inline cache.* Each instruction of a compiled function that operates on a host-defined value owns an
+entry in a per-function table (`GLTANG_JitFn::ic`, one entry per bytecode word, made at the function's first
+miss): the site number is the instruction's offset, which compiled code stores before every native call, so
+it is fixed when the function is compiled. An entry keeps the operand types it was filled for (a type
+pointer is its identity: a registry is sealed and retained by every execution it is attached to) and the
+site's constants (a binary operator's type operation and compound-assignment flag, a cast's target). A hit
+calls the type's dispatch function directly, past the generic operation's routing; a miss runs the generic
+operation and refills the entry. For each cached operation the routing sends every instance to one dispatch
+function whatever its flags and its other operands (read from `ops.c` and stated where each is called), so a
+hit and a miss call the same function with the same arguments, and everything the dispatch decides is
+decided by the same code: the cache decides which function is called, never what it answers. A test runs the
+whole custom-type corpus with the cache on and off and compares answers, output, fuel and every poll's frame;
+another sees one `+` site miss at each change of its operand types and hit at each repeat. Not cached: the
+truth of an instance, the call of one and iteration, whose helpers call the type's dispatch directly already,
+and `PRINT`, whose instance is one piece of a render that writes the output, not one dispatch.
+
+Measured (callgrind, a loop of a custom `+`, `<` and index, 20,000 iterations, cache on against off): 56
+instructions saved of about 2,200 per `+` (2.6%), 27 per comparison (1.7%), 4 per index; 1.1% of the run.
+That is what the routing cost, and it is all a cache keyed by type can save: the rest is the callback's
+bracket (the activation record, the handle scope, the argument handles, the answer's settling: about 725
+instructions) and the callback itself. Making a host callback cheaper is the bracket's work, not the cache's.
+
+Planted defects 400 to 410 are this section's: a request read as an unwind (400), counted toward the discard
+limit (401), or leaving after its operation (409); a non-float answer read raw (402); an array's fast step
+that skips an element (403) or its fuel (408); an error step that jumps to the loop's normal exit (404); a
+store into a literal tested for an instance (405); an instance's call that is an exit (406); a cache hit that
+loses the compound assignment (407); a decline judged with `%` beside a raw float read as compiled, so a
+function that leaves at every call is compiled (410). 169 and 176 (every operand to the helper, and only the left one
+tested), 332 (a resumable member taken as a library native, whose request then runs nested) and 350 and 351
+(a print and a cast of an instance with no suspend mode) were retargeted to the new code.
 
 ### Why this and not something else
 
@@ -4416,8 +4510,8 @@ The float work added bookkeeping to the compiled-call hooks, and a claim that in
   a template runs in the interpreter, and its function 0 can be compiled when it
   enters it), of an engine builtin (`random.seeded`, `rng.set_seed`), of a native or
   a function the declaration scan cannot name (a parameter, an array element, a
-  global with no declaration), of a resumable native (reached
-  through an exit by design, AD-23), of a native with sixteen arguments or more
+  global with no declaration) unless the value is a host-defined instance or a resumable
+  native (story 10: through the value-call thunk), of a native with sixteen arguments or more
   (runtime-jit's native call takes the callee and fifteen), a load that does not
   yield a host function or a library, and any call with the wrong number of
   arguments. Tang has no tail call and none is added. Float arithmetic, comparison
@@ -4442,9 +4536,9 @@ The float work added bookkeeping to the compiled-call hooks, and a claim that in
   `grjit_backend_available()` is false there and the compile is then
   `GLTANG_ERR_UNSUPPORTED`, counted as a failure. `JIT=no` is the arm for every
   other target.
-- **Inline caches**, **inlining of heap operations** (arrays, maps, strings; a
-  native is called, not inlined) and boxed-integer arithmetic: exits, and the interpreter does
-  them. Float arithmetic, comparison and casts and integer `DIV`/`MOD` over raw or small-integer
+- **Inline caches** for anything but an operation on a host-defined value (story 10 has those),
+  **inlining of heap operations** (arrays, maps, strings; a native is called, not inlined) and
+  boxed-integer arithmetic: exits, and the interpreter does them. Float arithmetic, comparison and casts and integer `DIV`/`MOD` over raw or small-integer
   operands are compiled (above); a float that must become a value word, a float's truthiness and
   the error cases are the exits of "The exits that remain, and why". **No rate-based discard
   policy** for shared code: the limit counts failures per execution and must become a rate before compiled code is

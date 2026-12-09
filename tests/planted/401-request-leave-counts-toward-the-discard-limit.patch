@@ -1,0 +1,15 @@
+# 401 a request leave counts toward the discard limit
+# defect: the deopt hook counts a host callback's request as an exit of compiled code, so a function
+#   whose instance asks for guest code at every call is discarded after eight of them
+# caught by: forty request leaves of one function, none counted and none discarding it (testJit_custom)
+#
+--- a/src/jit/hooks.c
++++ b/src/jit/hooks.c
+@@ -321,6 +321,7 @@
+           // A host callback asked for a guest call: the leave is in the state before the operation
+           // (runtime-jit's GRJIT_NATIVE_BEFORE), designed, and counted on its own.
+           ++exec->jit_stats.request_leaves;
++          counts = true;  /* planted: a request leave counts */
+         }
+         else if (native_status == GLTANG_JIT_STATUS_NOT_FLOAT) {
+           // A host type's answer where compiled code holds a raw float: designed, counted on its own.

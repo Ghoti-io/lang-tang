@@ -1,0 +1,15 @@
+# 403 the fast step of a compiled loop over an array skips an element
+# defect: emit_iter_next advances the position by two elements at each fast step
+# caught by: the iteration programs of the custom-type corpus, the same on both tiers (testJit_custom)
+#
+--- a/src/jit/build.c
++++ b/src/jit/build.c
+@@ -2513,7 +2513,7 @@
+   set_block(c, element);
+   bitcast(c, T[d], t[TMP_R]);
+   bitcast(c, t[TMP_A], c->local[h + 1u]);
+-  bin(c, GRJIT_OP_ADD, t[TMP_A], V(t[TMP_A]), I((int64_t)1 << 4));  // the next small integer: the payload is above the four tag bits
++  bin(c, GRJIT_OP_ADD, t[TMP_A], V(t[TMP_A]), I((int64_t)2 << 4));  /* planted: two on */ // the next small integer: the payload is above the four tag bits
+   bitcast(c, c->local[h + 1u], t[TMP_A]);
+   branch_to(c, on);
+ 

@@ -8,8 +8,8 @@
 #
 --- a/src/jit/natives.c
 +++ b/src/jit/natives.c
-@@ -149,7 +149,7 @@
- static GLTANG_Value attribute(GLTANG_Execution * exec, GLTANG_Value container, uint64_t constant) {
+@@ -305,7 +305,7 @@
+ static GLTANG_Value attribute(GLTANG_Execution * exec, GLTANG_Value container, uint64_t constant, uint8_t mode, bool custom_hit) {
    exec->roots[GLTANG_ROOT_HELD] = container;
    GLTANG_Value name = gltang_vm_constant(exec, (uint32_t)constant);
 -  container = exec->roots[GLTANG_ROOT_HELD];

@@ -44,7 +44,10 @@ typedef enum GLTANG_JitExit {
   GLTANG_JIT_RETURNED,    ///< The function returned a value (or the halted word, ::gltang_jit_halted_word); its frame is still pushed.
   GLTANG_JIT_DEOPTED,     ///< Compiled code left at an operation; the guest frame holds pc, sp and the slots.
   GLTANG_JIT_PAUSED,      ///< A poll in compiled code paused the run; the guest frame is current.
-  GLTANG_JIT_UNWOUND      ///< A poll in compiled code unwound the run; the guest frame is current.
+  GLTANG_JIT_UNWOUND,     ///< A poll in compiled code unwound the run; the guest frame is current.
+  GLTANG_JIT_REQUESTED    ///< A host callback inside an operation asked for a guest call: compiled code left in the state
+                          ///< before the operation, whose pending record is pushed; the interpreter starts the request
+                          ///< (pending_step) and then runs the operation again to collect it.
 } GLTANG_JitExit;
 
 /**

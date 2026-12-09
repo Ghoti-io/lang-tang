@@ -1,0 +1,16 @@
+# 400 a request leave is read as an unwind
+# defect: the entry reads a host callback's request (GLTANG_JIT_STATUS_REQUEST) as the run unwinding,
+#   so the interpreter never starts the guest call it asked for, nor runs the operation again
+# caught by: the requests of the custom-type corpus, the same on both tiers (testJit_custom)
+#
+--- a/src/jit/jit.c
++++ b/src/jit/jit.c
+@@ -637,7 +637,7 @@
+         // A host callback's request leaves in the state before its operation: the interpreter
+         // starts the request, then runs the operation again (GLTANG_JIT_REQUESTED).
+         result = (uint32_t)cause == GRJIT_NATIVE_UNWIND ? GLTANG_JIT_UNWOUND
+-          : (uint32_t)cause == GLTANG_JIT_STATUS_REQUEST ? GLTANG_JIT_REQUESTED : GLTANG_JIT_DEOPTED;
++          : (uint32_t)cause == GLTANG_JIT_STATUS_REQUEST ? GLTANG_JIT_UNWOUND /* planted: a request is an unwind */ : GLTANG_JIT_DEOPTED;
+       }
+       else {
+         ++exec->jit_stats.refused_unwinds;

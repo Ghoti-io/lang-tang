@@ -65,6 +65,9 @@ void gltang_vm_set_jit_test_switches_unchecked(GLTANG_Execution * execution, boo
 /** Turns off compiled native calls and loads, or makes the native-record seam a GC point. */
 void gltang_vm_set_native_switches_unchecked(GLTANG_Execution * execution, bool natives_off, bool gc_seam);
 
+/** Turns compiled code's inline cache of operations on host-defined values off (story 10); a no-op without the JIT. */
+void gltang_vm_set_jit_ic_off_unchecked(GLTANG_Execution * execution, bool off);
+
 /** How many guest calls host callbacks asked for are open (pending records) in the execution. */
 uint64_t gltang_vm_test_pending_depth(const GLTANG_Execution * execution);
 

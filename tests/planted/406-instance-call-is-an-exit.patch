@@ -1,0 +1,18 @@
+# 406 the call of a host-defined value from compiled code is an exit
+# defect: gltang_jit_value_callable is false for an instance, so its call is the exit it was before
+#   story 10
+# caught by: the calls of an instance of the custom-type corpus, with no exit (testJit_custom)
+#
+--- a/src/jit/helpers.c
++++ b/src/jit/helpers.c
+@@ -81,8 +81,8 @@
+ }
+ 
+ uint64_t gltang_jit_value_callable(uint64_t callee) {
+-  return gltang_v_is_custom(callee)
+-      || (gltang_v_is_kind(callee, GLTANG_OBJ_NATIVE) && (((const GLTANG_NativeObject *)gltang_object(callee))->builtin & GLTANG_NATIVE_RESUMABLE_BIT));
++  return /* planted: an instance is not callable */
++      (gltang_v_is_kind(callee, GLTANG_OBJ_NATIVE) && (((const GLTANG_NativeObject *)gltang_object(callee))->builtin & GLTANG_NATIVE_RESUMABLE_BIT));
+ }
+ 
+ void gltang_jit_clear_result(GLTANG_Execution * exec) {

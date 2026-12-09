@@ -7,11 +7,11 @@
 #
 --- a/src/jit/build.c
 +++ b/src/jit/build.c
-@@ -1706,7 +1706,7 @@
+@@ -1857,7 +1857,7 @@
    }
    GRJIT_FrameState before = {identity_at(c, i), c->slots, c->state};
    GRJIT_FrameState after = {identity_at(c, i), c->slots, c->state2};
--  if (id >= GLTANG_JIT_NATIVE_USE) {
+-  if (GLTANG_JIT_NATIVE_TAKES_EXECUTION(id)) {
 +  if (id != GLTANG_JIT_NATIVE_COUNT) {  /* planted: every native */
      // A template op's thunk takes the execution first (natives.c, execution_from).
      GRJIT_Operand with_execution[8];

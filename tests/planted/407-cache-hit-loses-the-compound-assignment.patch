@@ -1,0 +1,17 @@
+# 407 a hit of the inline cache loses the compound assignment
+# defect: the hit path of a binary operator passes false for the site's compound-assignment flag, which
+#   the entry keeps, so the type is told `a += x` is `a + x`
+# caught by: the compound assignment in place of the custom-type corpus, the same on both tiers
+#   (testJit_custom)
+#
+--- a/src/jit/natives.c
++++ b/src/jit/natives.c
+@@ -156,7 +156,7 @@
+   const GLTANG_Type * right = type_of(b);
+   if ((e->flags & GLTANG_JIT_IC_VALID) && e->opcode == (uint8_t)op && e->left == left && e->right == right) {
+     ++exec->jit_stats.ic_hits;
+-    return gltang_vm_custom_binary_resolved(exec, e->type_op, (e->flags & GLTANG_JIT_IC_ASSIGNMENT) != 0, a, b);
++    return gltang_vm_custom_binary_resolved(exec, e->type_op, false /* planted: the flag is lost */, a, b);
+   }
+   ++exec->jit_stats.ic_misses;
+   uint8_t type_op;

@@ -1,0 +1,17 @@
+# 351 a compiled cast of a host-defined value runs its type's request nested
+# defect: the cast thunk calls the type's cast with no suspend mode, so a guest call it asks for runs as
+#   a nested activation instead of leaving compiled code before the cast for the interpreter to run it
+#   again
+# caught by: the casts that ask for guest code at threshold 1 (testCustom_reentry)
+#
+--- a/src/jit/natives.c
++++ b/src/jit/natives.c
+@@ -511,7 +511,7 @@
+   bool hit = false;
+   if (custom) {
+     ++exec->jit_stats.custom_calls;
+-    exec->suspend_mode = 1;
++    /* planted: no suspend mode */
+     hit = site_hit(exec, GLTANG_OP_CAST, gltang_vm_custom(value)->type, (uint8_t)type);
+   }
+   GLTANG_Value result = hit ? gltang_vm_op_custom_cast(exec, value, (GLTANG_Cast_Type)type) : gltang_vm_op_cast(exec, value, (GLTANG_Cast_Type)type);

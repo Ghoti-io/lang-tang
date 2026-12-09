@@ -61,12 +61,28 @@ void gltang_jit_note_operand_guard(GLTANG_Execution * exec) {
   exec->jit->refusal = GLTANG_REFUSAL_OPERAND_GUARD;
 }
 
-uint64_t gltang_jit_operands_custom(GLTANG_Execution * exec, uint64_t a, uint64_t b) {
-  if (gltang_v_is_custom(a) || gltang_v_is_custom(b)) {
-    exec->jit->refusal = GLTANG_REFUSAL_OPERAND_GUARD;
-    return 1;
+uint64_t gltang_jit_any_custom(uint64_t a, uint64_t b) {
+  return gltang_v_is_custom(a) || gltang_v_is_custom(b);
+}
+
+uint64_t gltang_jit_iter_position(uint64_t iterator) {
+  return gltang_v_is_kind(iterator, GLTANG_OBJ_ARRAY) ? gltang_v_from_small_int(0) : GLTANG_V_NULL;
+}
+
+uint64_t gltang_jit_iter_next_fast(uint64_t iterator, uint64_t position) {
+  if (!gltang_v_is_small_int(position)) {
+    return GLTANG_JIT_ITER_SLOW;
   }
-  return 0;
+  // As interp.c's ITER_NEXT: the length is read at every step, so a loop over an array the body grows
+  // or shrinks sees it as the interpreter does.
+  const GLTANG_ArrayObject * array = gltang_vm_array(iterator);
+  const int64_t at = gltang_v_small_int(position);
+  return (uint64_t)at < array->length ? array->store.typed->slots[at] : GLTANG_JIT_ITER_END;
+}
+
+uint64_t gltang_jit_value_callable(uint64_t callee) {
+  return gltang_v_is_custom(callee)
+      || (gltang_v_is_kind(callee, GLTANG_OBJ_NATIVE) && (((const GLTANG_NativeObject *)gltang_object(callee))->builtin & GLTANG_NATIVE_RESUMABLE_BIT));
 }
 
 void gltang_jit_clear_result(GLTANG_Execution * exec) {

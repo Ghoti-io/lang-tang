@@ -32,6 +32,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <ghoti.io/runtime-core/runtime-core.h>
@@ -45,16 +46,19 @@ extern "C" int gltang_vm_jit_test_hook(GLTANG_Execution * execution, void * call
 namespace jt {
 
 /// A statement that makes a script's top level leave compiled code where it stands, with an
-/// unconditional exit that counts: `ITER_INIT` (no story of spec-template-compiled compiles it;
-/// the empty array literal before it was the exit until story 4 compiled it); the loop over an
-/// empty array prints nothing and makes no error. Being unconditional, it also keeps the static decline (a function whose
-/// every path ends at a designed box exit) from applying to the top level, which a guard
-/// would not. A test whose calls must be made by the interpreter, or whose counts include the
-/// top level's one exit, starts with it. Until spec-template-compiled story 2 a top level left
-/// at its first global store (a declaration, most often), which those tests relied on; this
-/// puts the exit back where it was, on purpose, with no newline so that no line number moves.
-/// If `ITER_INIT` is compiled, change it to an instruction that still exits.
-inline constexpr const char * kTopLevelLeaves = "for (leave : []) { } ";
+/// unconditional exit that counts: the index store into an array literal, which only a host-defined
+/// container makes from compiled code (spec-tang-host-extensibility story 10), and a literal never is
+/// one, so the analysis makes it the exit outright (store_into_literal). Its value is null, as the
+/// statement result was, and it prints nothing and makes no error. Being unconditional, it also keeps
+/// the static decline (a function whose every path ends at a designed box exit) from applying to the
+/// top level, which a guard would not. A test whose calls must be made by the interpreter, or whose
+/// counts include the top level's one exit, starts with it. Until spec-template-compiled story 2 a top
+/// level left at its first global store (a declaration, most often), which those tests relied on; this
+/// puts the exit back where it was, on purpose, with no newline so that no line number moves. It was
+/// the loop over an empty array (`ITER_INIT`) until story 10 compiled iteration, and the array literal
+/// before it until spec-template-compiled story 4 compiled that: one value call, then the exit, either
+/// way. If an index store into an array is compiled, change it to an instruction that still exits.
+inline constexpr const char * kTopLevelLeaves = "[null][0] = null; ";
 
 using tt::Compiled;
 using tt::Config;
@@ -134,9 +138,11 @@ struct Scenario {
   bool fail_rebuild = false;             ///< The deopt hook's rebuild fails (the injected failure).
   bool gc_at_push = false;               ///< Collect in the push hook even without torture (so no other collection runs between it and the first use of a frame).
   bool natives_off = false;              ///< Compile no library call or member load (as a backend that refuses natives would).
+  bool ic_off = false;                   ///< No inline cache for operations on host-defined values (the control of its on/off test).
   bool gc_at_native = false;             ///< Collect once a native's record is open even without torture.
   bool fail_protect = false;
   bool resume = false;                   ///< On a pause with `step` 0, resume without raising the budget (an interrupt).
+  bool resume_elsewhere = false;         ///< Each resume after a pause runs on a new thread, which acquires the context (and releases it after).
   bool script = false;                   ///< Attach a Script, with `on_poll` below.
   std::function<void(Script &, GRCORE_Context *, uint64_t)> on_poll;
   std::function<void(Context &)> before;  ///< Called after the context is made and before the run.
@@ -250,6 +256,7 @@ inline Outcome run(const Scenario & sc, long threshold) {
   context.tracker.fail_protect = sc.fail_protect;
   context.apply_jit_switches(sc.calls_off, sc.fail_rebuild, sc.gc_at_push);
   context.apply_native_switches(sc.natives_off, sc.gc_at_native);
+  gltang_vm_set_jit_ic_off_unchecked(context.execution, sc.ic_off);
   EXPECT_EQ(gltang_execution_set_name(context.execution, "page"), GLTANG_OK);
   if (sc.statement_polls) {
     EXPECT_EQ(gltang_execution_set_statement_polls(context.execution, true), GLTANG_OK);
@@ -292,6 +299,26 @@ inline Outcome run(const Scenario & sc, long threshold) {
           grcore_context_fuel_scope_used(context.context, top, &scope_used) == GRCORE_OK) {
         grcore_context_fuel_scope_set_budget(context.context, top, scope_used + sc.step);
       }
+    }
+    if (sc.resume_elsewhere) {
+      // The context moves to a thread of its own for the resume, and back: the run, its compiled code
+      // and every record it left pending carry no thread of their own.
+      EXPECT_EQ(grcore_context_release(context.context), GRCORE_OK);
+      GRCORE_Result acquired = GRCORE_ERR_INTERNAL;
+      std::thread other([&]() {
+        acquired = grcore_context_acquire(context.context);
+        if (acquired == GRCORE_OK) {
+          done = context.resume();
+          grcore_context_release(context.context);
+        }
+      });
+      other.join();
+      EXPECT_EQ(acquired, GRCORE_OK);
+      EXPECT_EQ(grcore_context_acquire(context.context), GRCORE_OK);
+      if (acquired != GRCORE_OK) {
+        break;
+      }
+      continue;
     }
     done = context.resume();
   }
