@@ -943,6 +943,18 @@ inside a host function). A snapshot does not carry it: it is the host's pointer 
 the host's request, and applying a snapshot to an execution leaves that
 execution's.
 
+Beside it, every callback (a native, a factory, a template, an operation of a
+host-defined type, a continuation) reaches the runtime-core context it runs on
+with `gltang_call_context`, and a host reads the engine id Tang holds in that
+context with `gltang_execution_engine`. The host context is per execution and
+belongs to the host's request; the runtime-core context is where state that
+several engines share is kept. A host that runs Tang beside another engine on
+one context keeps its per-context binding in one of the context's key slots
+(`grcore_context_slot`) and finds it from any callback, without taking over the
+host context or a descriptor's `user`, which every execution shares. Both are in
+`execution.h` (`free`), which already depends on runtime-core's context; the
+`stable` call-object header does not.
+
 **The language layer** (`language.h`, `stable`) is one sealed library held by the
 process, searched after the program's libraries and before the built-ins. It
 is a process-level slot because ctang's was (`GTA_Language.library`) and because

@@ -701,6 +701,14 @@ void * gltang_execution_host_context(const GLTANG_Execution * execution) {
   return execution && !execution->destroyed ? execution->host_context : NULL;
 }
 
+GRCORE_Context * gltang_call_context(const GLTANG_NativeCall * call) {
+  return call && call->exec ? call->exec->context : NULL;
+}
+
+GRCORE_EngineId gltang_execution_engine(const GLTANG_Execution * execution) {
+  return execution && !execution->destroyed ? execution->engine : 0;
+}
+
 GLTANG_Result gltang_execution_set_output_sink(GLTANG_Execution * execution, GLTANG_OutputSinkFn sink, void * user) {
   if (!settable(execution)) {
     return GLTANG_ERR_INVALID;

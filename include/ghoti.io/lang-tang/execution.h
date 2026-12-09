@@ -56,6 +56,7 @@
 #include <ghoti.io/lang-tang/program.h>
 #include <ghoti.io/lang-tang/type.h>
 #include <ghoti.io/lang-tang/value.h>
+#include <ghoti.io/runtime-core/a/engine.h>
 #include <ghoti.io/runtime-core/b/context.h>
 #include <ghoti.io/runtime-core/b/run.h>
 #include <ghoti.io/runtime-core/b/snapshot.h>
@@ -466,6 +467,40 @@ GLTANG_API GLTANG_Result gltang_execution_set_host_context(
 
 /** @brief The pointer given to ::gltang_execution_set_host_context, or NULL. */
 GLTANG_API void * gltang_execution_host_context(
+    const GLTANG_Execution * execution);
+
+/**
+ * @brief The runtime-core context of the execution that is running this call:
+ *   the one given to ::gltang_execution_create.
+ *
+ * Every callback can reach it: a native, a factory, a template, an operation of
+ * a host-defined type, a continuation. It is how a callback finds state the
+ * host keeps per context rather than per execution, such as a value in one of
+ * the context's key slots (::grcore_context_slot), which a host bridging Tang
+ * to another engine on the same context uses to find that engine's live
+ * instance on each call. The call may use it only as runtime-core allows from
+ * inside a running engine: reading slots and the context's own state, not
+ * running, releasing or destroying it.
+ *
+ * @no_gc
+ * @return The context; NULL for a NULL call.
+ */
+GLTANG_API GRCORE_Context * gltang_call_context(const GLTANG_NativeCall * call);
+
+/**
+ * @brief The engine id Tang was registered under in the execution's context.
+ *
+ * Tang's engine descriptor is registered once per context, by the first
+ * execution created there, so a later execution on the same context (after the
+ * earlier one is destroyed) answers with the same id. A host
+ * that runs several engines on one context uses it to tell Tang's frames,
+ * handles and errors from another engine's (for example, a cross-heap handle's
+ * owning engine).
+ *
+ * @no_gc
+ * @return The id, which is never 0; 0 for a NULL or destroyed execution.
+ */
+GLTANG_API GRCORE_EngineId gltang_execution_engine(
     const GLTANG_Execution * execution);
 
 /**

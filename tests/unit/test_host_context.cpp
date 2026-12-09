@@ -8,6 +8,7 @@
 
 #include <ghoti.io/cutil/memory.h>
 #include <ghoti.io/lang-tang/language.h>
+#include <ghoti.io/lang-tang/type.h>
 
 #include <atomic>
 #include <functional>
@@ -223,6 +224,101 @@ TEST(HostContext, ASnapshotAppliedToAnotherExecutionLeavesItsContextAlone) {
   EXPECT_EQ(gltang_execution_host_context(dst.execution), &dest_token);
   ASSERT_TRUE(dst.resume());
   EXPECT_EQ(dst.raw(), "ab");
+}
+
+// ---------------------------------------------------------------------------
+// The runtime-core context and Tang's engine id, from a callback
+// ---------------------------------------------------------------------------
+
+TEST(CallContext, ANativeFindsTheContextItRunsOnInterpretedAndCompiled) {
+  for (long threshold : {0L, 1L}) {
+    std::vector<GRCORE_Context *> seen;
+    Hook hook = [&](GLTANG_NativeCall * call) {
+      seen.push_back(gltang_call_context(call));
+      gltang_call_return_null(call);
+      return true;
+    };
+    Compiled compiled("function g() { use f; f(); } for (i = 0; i < 40; i += 1) { g(); } 1;");
+    ASSERT_TRUE(compiled.ok()) << compiled.error.message;
+    Config config;
+    config.jit_threshold = threshold;
+    Context context(compiled.program, config);
+    ASSERT_TRUE(context.ok());
+    add(context, "f", hook);
+    ASSERT_TRUE(context.execute()) << threshold;
+    EXPECT_EQ(context.integer(), 1) << threshold;
+#ifdef GLTANG_WITH_JIT
+    // The second arm is the compiled one only if g really ran compiled.
+    GLTANG_JitStats stats{};
+    ASSERT_EQ(gltang_execution_jit_stats(context.execution, &stats), GLTANG_OK);
+    if (threshold == 1) {
+      EXPECT_GT(stats.functions_compiled, 0u);
+      EXPECT_GT(stats.entries, 0u);
+    } else {
+      EXPECT_EQ(stats.functions_compiled, 0u);
+    }
+#endif
+    ASSERT_EQ(seen.size(), 40u) << threshold;
+    for (GRCORE_Context * c : seen) {
+      EXPECT_EQ(c, context.context) << threshold;
+    }
+  }
+  EXPECT_EQ(gltang_call_context(nullptr), nullptr);
+}
+
+TEST(CallContext, AnOperationOfAHostTypeFindsItToo) {
+  struct State {
+    const GLTANG_Type * type = nullptr;
+    std::vector<GRCORE_Context *> seen;
+  } state;
+  GLTANG_TypeRegistry * registry = nullptr;
+  ASSERT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
+  GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
+  d.name = "probe";
+  d.thread_safe = true;
+  d.user = &state;
+  d.call = [](GLTANG_NativeCall * call, void * u, GLTANG_Handle, const GLTANG_Handle *, size_t) {
+    static_cast<State *>(u)->seen.push_back(gltang_call_context(call));
+    gltang_call_return_integer(call, 3);
+    return GLTANG_OP_OK;
+  };
+  ASSERT_EQ(gltang_type_registry_add(registry, &d, &state.type), GLTANG_OK);
+  Compiled compiled("use mk; x = mk(); x() + x();");
+  ASSERT_TRUE(compiled.ok()) << compiled.error.message;
+  Context context(compiled.program);
+  ASSERT_TRUE(context.ok());
+  ASSERT_EQ(gltang_library_add_native(context.library(), "mk", [](GLTANG_NativeCall * call, void * u) {
+              GLTANG_Handle h;
+              if (gltang_handle_make_custom(call, static_cast<State *>(u)->type, &h) != GLTANG_OK) {
+                return false;
+              }
+              gltang_call_return_handle(call, h);
+              return true;
+            }, &state), GLTANG_OK);
+  ASSERT_EQ(gltang_execution_attach_types(context.execution, registry), GLTANG_OK);
+  ASSERT_TRUE(context.execute());
+  EXPECT_EQ(context.integer(), 6);
+  EXPECT_EQ(state.seen, (std::vector<GRCORE_Context *>{context.context, context.context}));
+  gltang_type_registry_release(registry);
+}
+
+TEST(CallContext, TheExecutionNamesTangsEngineInItsContext) {
+  Compiled compiled("1;");
+  Context context(compiled.program);
+  ASSERT_TRUE(context.ok());
+  GRCORE_EngineId id = gltang_execution_engine(context.execution);
+  ASSERT_NE(id, 0u);
+  ASSERT_LE(id, grcore_engine_count(context.context));
+  const GRCORE_EngineDescriptor * descriptor = grcore_engine_descriptor(context.context, id);
+  ASSERT_NE(descriptor, nullptr);
+  EXPECT_STREQ(descriptor->name, "lang-tang");
+  // No other engine id in the context is Tang's.
+  for (GRCORE_EngineId other = 1; other <= grcore_engine_count(context.context); ++other) {
+    if (other != id) {
+      EXPECT_NE(grcore_engine_descriptor(context.context, other), descriptor);
+    }
+  }
+  EXPECT_EQ(gltang_execution_engine(nullptr), 0u);
 }
 
 // ---------------------------------------------------------------------------
