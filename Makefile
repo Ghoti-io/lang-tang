@@ -404,7 +404,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # check-symbols is right to reject in a shipping library.
 TEST_GATES ?= check-symbols check-aliasing check-stamps check-fp-contract check-labels \
 	check-edges check-gates check-vscode check-backend-required check-oracle-absent examples cli-test fuzz-replay \
-	test-oracle check-planted-quick check-sanitizer-build
+	test-oracle check-host-parity check-planted-quick check-sanitizer-build
 
 # Valgrind runs threads one at a time under a lock that is not fair by default:
 # a thread that never blocks (the interpreter loop) can hold it for minutes while
@@ -1415,7 +1415,7 @@ ORACLE_TEST := $(APP_DIR)/testOracle$(EXE_EXTENSION)
 ORACLE_RPATH := $(foreach f,$(filter -L%,$(ORACLE_LIBS)),-Wl,-rpath,$(patsubst -L%,%,$f))
 -include $(OBJ_DIR)/oracle/test_oracle.d
 
-.PHONY: oracle-present check-oracle-absent
+.PHONY: oracle-present check-oracle-absent check-host-parity
 # Fails, never skips. A differential that is skipped when its reference is
 # missing reports success over a population of zero, which is the failure this
 # whole target exists to prevent.
@@ -1426,6 +1426,21 @@ oracle-present:
 		printf 'or point PKG_CONFIG_PATH at the directory holding %s.pc.\n' "$(ORACLE_PC)" >&2; \
 		exit 1; \
 	fi
+
+# The host-parity file (documentation/host-parity.md) against ctang's public
+# names, the tests and the ledger, after its own control: the file as it is
+# passes and three planted copies fail (tools/check-host-parity.sh --selftest).
+# ctang's namespace.h is found in the include directories of its pkg-config
+# package, as the oracle's headers are, so it fails, never skips, without ctang.
+check-host-parity: oracle-present ## Fail if a ctang host capability has no test or ledger row, or a public name of ctang is unaccounted for (after seeing the gate fail)
+	@ns=""; for d in $$(PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --cflags-only-I $(ORACLE_PC)); do \
+		d=$${d#-I}; if [ -f "$$d/ghoti.io/tang/namespace.h" ]; then ns="$$d/ghoti.io/tang/namespace.h"; break; fi; \
+	done; \
+	if [ -z "$$ns" ]; then \
+		printf 'check-host-parity: ghoti.io/tang/namespace.h is in no include directory of %s\n' "$(ORACLE_PC)" >&2; exit 1; \
+	fi; \
+	tools/check-host-parity.sh --selftest documentation/host-parity.md documentation/divergence-ledger.md tests "$$ns" && \
+	tools/check-host-parity.sh documentation/host-parity.md documentation/divergence-ledger.md tests "$$ns"
 
 # "Oracle absent fails" is a claim about oracle-present, so it is run: against a
 # package that does not exist it must exit non-zero and say what to do, and

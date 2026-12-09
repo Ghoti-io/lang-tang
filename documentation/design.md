@@ -4836,13 +4836,25 @@ unit tests, the same engine suites again with the heap in torture and verify
 mode and again with a stack that moves on every push (the suites are
 `testExecute_simple`, `testExecute_complex`, `testEngine`, `testCompile`,
 `testLibrary`, `testRandom`, `testErrors` and `testTemplate`), the CLI test, the
-fuzz replay (three harnesses), the oracle differential, and one smoke run of the
-benchmark. `make test-torture` repeats those suites under ASan and UBSan and
+fuzz replay (three harnesses), the oracle differential, the host-parity check,
+and one smoke run of the benchmark. `make test-torture` repeats those suites under ASan and UBSan and
 `make test-tsan` runs every suite under ThreadSanitizer, including the ones that
 hop a paused context from thread to thread - among them a context paused inside a
 nested template's scope and resumed on another thread (`testTemplate`), which
 gives the same output, error list and result as an uninterrupted run. `check-install` proves what `make install` leaves
 behind is usable by a consumer that includes only the umbrella.
+
+**Host parity** (`check-host-parity`, `tools/check-host-parity.sh`). Several of ctang's host
+capabilities were lost when this engine was written, because nothing compared the two engines' host
+surfaces: the oracle differential compares what programs print, and no program defines a host type.
+[host-parity.md](host-parity.md) is that comparison, and the check holds it to what it names. Each
+capability row must name a test that `tests/` defines or a ledger row the ledger has, and every public
+name in ctang's `namespace.h` (read from ctang's installed headers, as the oracle's are) must match a
+pattern that names the rows covering it or says why it is no host capability. A new ctang name, a test
+renamed away or a row emptied fails `make test`. The check runs its own control first: the file as it
+is must pass, and three planted copies (a row with no test and no ledger row, a test that does not
+exist, a pattern taken out) must each fail, saying so. It needs ctang, as the oracle does, and fails
+rather than skips without it.
 
 CI exists (`.github/workflows/ci.yml`, commit `91bc6fd`) and has never run on a
 runner: GitHub Actions is disabled for cost, so no workflow fires on a push. A
