@@ -674,13 +674,12 @@ TEST(SnapshotHost, ATemplateThatHasAlreadyRunComesBackWithItsProgramAndItsConsta
 
 namespace {
 
-Setup seeded(uint64_t master) {
-  return [master](Context & ctx) {
-    GLTANG_SeedSequence * seeds = nullptr;
-    ASSERT_EQ(gltang_seeds_create(master, &seeds), GLTANG_OK);
-    ASSERT_EQ(gltang_execution_set_seeds(ctx.execution, seeds), GLTANG_OK);
-    gltang_seeds_destroy(seeds);
-  };
+/// A configuration whose group has the given master seed.
+Config seeded(uint64_t master) {
+  Config config;
+  config.has_master_seed = true;
+  config.master_seed = master;
+  return config;
 }
 
 }  // namespace
@@ -690,34 +689,55 @@ TEST(SnapshotRandom, AGlobalGeneratorThatWasMadeContinuesWhereItWas) {
       "use random; a = random.global.next_int;\n"
       "for (i = 0; i < 60; i += 1) { }\n"
       "b = random.global.next_int; [a, b, random.global.next_int];");
-  Reference ref = run_reference(*c, Config(), seeded(7));
+  Reference ref = run_reference(*c, seeded(7));
   ASSERT_TRUE(ref.finished) << ref.seen.str();
-  Source src(*c, ref.fuel / 2, Config(), seeded(7));
+  Source src(*c, ref.fuel / 2, seeded(7));
   ASSERT_TRUE(src.paused());
   Snap snap;
   ASSERT_EQ(gltang_snapshot_take(src.ctx->execution, &snap.s), GLTANG_OK);
-  // The destination's sequence differs: the generator already made does not
+  // The destination's master seed differs: the generator already made does not
   // care, since its state is in the snapshot.
-  Finished f = restore_and_finish(*c, snap.s, Config(), seeded(99));
+  Finished f = restore_and_finish(*c, snap.s, seeded(99));
   EXPECT_TRUE(same_as(ref, f, src.fuel_at_pause));
 }
 
-TEST(SnapshotRandom, AGeneratorNotYetMadeIsMadeFromTheDestinationsOwnSequence) {
+TEST(SnapshotRandom, AGeneratorNotYetMadeIsMadeFromTheDestinationsOwnSeed) {
   auto c = compile(
       "use random;\n"
       "for (i = 0; i < 60; i += 1) { }\n"
       "random.global.next_int;");
-  Reference ref7 = run_reference(*c, Config(), seeded(7));
-  Reference ref8 = run_reference(*c, Config(), seeded(8));
-  ASSERT_NE(ref7.seen.text, ref8.seen.text) << "the control: the sequence decides the answer";
-  Source src(*c, ref7.fuel / 2, Config(), seeded(7));
+  Reference ref7 = run_reference(*c, seeded(7));
+  Reference ref8 = run_reference(*c, seeded(8));
+  ASSERT_NE(ref7.seen.text, ref8.seen.text) << "the control: the master seed decides the answer";
+  Source src(*c, ref7.fuel / 2, seeded(7));
   ASSERT_TRUE(src.paused());
   Snap snap;
   ASSERT_EQ(gltang_snapshot_take(src.ctx->execution, &snap.s), GLTANG_OK);
-  Finished same = restore_and_finish(*c, snap.s, Config(), seeded(7));
+  Finished same = restore_and_finish(*c, snap.s, seeded(7));
   EXPECT_TRUE(same_as(ref7, same, src.fuel_at_pause));
-  Finished other = restore_and_finish(*c, snap.s, Config(), seeded(8));
-  EXPECT_TRUE(same_as(ref8, other, src.fuel_at_pause)) << "the destination's sequence, not the source's";
+  Finished other = restore_and_finish(*c, snap.s, seeded(8));
+  EXPECT_TRUE(same_as(ref8, other, src.fuel_at_pause)) << "the destination's seed, not the source's";
+}
+
+TEST(SnapshotRandom, TheGeneratorsAlreadyMadeAreCountedSoARestoredRunDoesNotRepeatTheirDraws) {
+  // One default generator before the pause and one after it. The count of generators made is in the snapshot, so the
+  // second takes the draw after the first's in the destination as it did in the reference. A destination that
+  // started at zero would hand the second generator the first's seed, and the two would print the same numbers.
+  auto c = compile(
+      "use random; a = random.default;\n"
+      "for (i = 0; i < 60; i += 1) { }\n"
+      "b = random.default; [a.next_int, b.next_int];");
+  Reference ref = run_reference(*c, seeded(7));
+  ASSERT_TRUE(ref.finished) << ref.seen.str();
+  Source src(*c, ref.fuel / 2, seeded(7));
+  ASSERT_TRUE(src.paused());
+  Snap snap;
+  ASSERT_EQ(gltang_snapshot_take(src.ctx->execution, &snap.s), GLTANG_OK);
+  Finished f = restore_and_finish(*c, snap.s, seeded(7));
+  EXPECT_TRUE(same_as(ref, f, src.fuel_at_pause));
+  Context probe(c->program, seeded(7));
+  ASSERT_TRUE(probe.execute());
+  EXPECT_NE(probe.element(0).integer(), probe.element(1).integer()) << "the control: two draws, two streams";
 }
 
 // ---------------------------------------------------------------------------

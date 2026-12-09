@@ -529,8 +529,6 @@ static void release_parts(GLTANG_Execution * exec) {
   gcu_allocator_free(exec->allocator, exec->name_storage);
   exec->name_storage = NULL;
   exec->name = NULL;
-  gltang_seeds_destroy(exec->seeds);
-  exec->seeds = NULL;
   gltang_program_release(exec->program);
   exec->program = NULL;
 }
@@ -706,16 +704,6 @@ GLTANG_Result gltang_execution_set_output_sink(GLTANG_Execution * execution, GLT
   }
   execution->sink = sink;
   execution->sink_user = user;
-  return GLTANG_OK;
-}
-
-GLTANG_Result gltang_execution_set_seeds(GLTANG_Execution * execution, GLTANG_SeedSequence * seeds) {
-  if (!settable(execution)) {
-    return GLTANG_ERR_INVALID;
-  }
-  GLTANG_SeedSequence * retained = gltang_seeds_retain(seeds);
-  gltang_seeds_destroy(execution->seeds);
-  execution->seeds = retained;
   return GLTANG_OK;
 }
 

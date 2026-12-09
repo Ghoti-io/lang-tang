@@ -498,7 +498,7 @@ GRCORE_Result gltang_vm_exec_snapshot(GRCORE_Context * context, void * value, GR
   uint64_t head[] = {
     exec->state, gltang_program_identity(main), main->function_count, main->constant_count, main->global_count,
     exec->root_count, exec->temp_count, exec->current_function, exec->current_offset, exec->main_act.result_lost ? 1u : 0u,
-    exec->program_count - 1u,
+    exec->generators, exec->program_count - 1u,
   };
   for (size_t i = 0; r == GRCORE_OK && i < sizeof(head) / sizeof(head[0]); ++i) {
     r = grcore_snapshot_writer_u64(w, head[i]);
@@ -586,7 +586,7 @@ typedef struct ParsedError {
 
 typedef struct Parsed {
   uint64_t state, main_hash, function_count, constant_count, global_count;
-  uint64_t root_count, temp_count, current_function, current_offset, result_lost;
+  uint64_t root_count, temp_count, current_function, current_offset, result_lost, generators;
   size_t program_count;                    // the templates that have run
   const GLTANG_LibraryMember ** programs;  // their members, in this destination
   size_t out_length, out_committed, segment_count;
@@ -643,7 +643,7 @@ static GRCORE_Result parse(GLTANG_Execution * exec, GRCORE_SnapshotReader * r, P
     return GRCORE_ERR_CORRUPT;
   }
   uint64_t * fields[] = {&p->state, &p->main_hash, &p->function_count, &p->constant_count, &p->global_count,
-    &p->root_count, &p->temp_count, &p->current_function, &p->current_offset, &p->result_lost};
+    &p->root_count, &p->temp_count, &p->current_function, &p->current_offset, &p->result_lost, &p->generators};
   for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
     res = grcore_snapshot_reader_u64(r, fields[i]);
     if (res != GRCORE_OK) {
@@ -975,6 +975,7 @@ GRCORE_Result gltang_vm_exec_restore(GRCORE_Context * context, void * value, GRC
   exec->error_count = exec->error_capacity = p.error_count;
   exec->errors_dropped = p.dropped;
   exec->main_act.result_lost = p.result_lost != 0;
+  exec->generators = p.generators;
   exec->current_function = (uint32_t)p.current_function;
   exec->current_offset = (uint32_t)p.current_offset;
   exec->state = (GLTANG_ExecutionState)p.state;
@@ -1000,6 +1001,7 @@ GRCORE_Result gltang_vm_exec_settle(GRCORE_Context * context, void * value, void
   memset(out, 0, sizeof(*out));
   gltang_vm_errors_free(exec);
   exec->errors_dropped = 0;
+  exec->generators = 0;
   for (size_t p = 1; p < exec->program_count; ++p) {
     gcu_allocator_free(a, exec->programs[p].constants);
     gltang_program_release(exec->programs[p].program);

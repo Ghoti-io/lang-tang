@@ -270,7 +270,7 @@ TEST(AllocationFailure, LogEveryErrorAtCreation) {
       {{"t", "print(1 / 0);", 1000, GLTANG_SCOPE_EMPTY}}, true);
 }
 
-TEST(AllocationFailure, TheLibraryAndTheSeedSequenceUnderTheProcessAllocator) {
+TEST(AllocationFailure, TheLibraryUnderTheProcessAllocator) {
   // These are plain cutil memory, built before any context exists: the sweep
   // is the one the parser's uses.
   bool reached = false;
@@ -279,7 +279,6 @@ TEST(AllocationFailure, TheLibraryAndTheSeedSequenceUnderTheProcessAllocator) {
     alloc_sweep::arm(n);
     GLTANG_Library * root = nullptr;
     GLTANG_Library * child = nullptr;
-    GLTANG_SeedSequence * seeds = nullptr;
     bool all = gltang_library_create(nullptr, &root) == GLTANG_OK;
     all = all && gltang_library_add_integer(root, "a", 1) == GLTANG_OK;
     all = all && gltang_library_add_string(root, "s", "text", 4, GLTANG_UNICODE_STRING_TYPE_TRUSTED) == GLTANG_OK;
@@ -287,13 +286,11 @@ TEST(AllocationFailure, TheLibraryAndTheSeedSequenceUnderTheProcessAllocator) {
     all = all && gltang_library_create("child", &child) == GLTANG_OK;
     all = all && gltang_library_add_float(child, "f", 1.5) == GLTANG_OK;
     all = all && gltang_library_add_library(root, child) == GLTANG_OK;
-    all = all && gltang_seeds_create(1, &seeds) == GLTANG_OK;
     alloc_sweep::disarm();
     bool fired = alloc_sweep::fired();
     EXPECT_EQ(all, !fired) << "n=" << n << ": a failed allocation must be reported, and a clean run must succeed";
     gltang_library_release(child);
     gltang_library_release(root);
-    gltang_seeds_destroy(seeds);
     EXPECT_EQ(alloc_sweep::live(), 0u) << "failing allocation " << n << " left blocks behind";
     alloc_sweep::track(false);
     if (!fired) {

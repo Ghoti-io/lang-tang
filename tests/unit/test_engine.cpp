@@ -763,7 +763,6 @@ TEST(Execution, TheAccessorsAnswerForNullAndForAnExecutionThatNeverRan) {
   EXPECT_EQ(length, 0u);
   gltang_buffer_free(nullptr);
   EXPECT_EQ(gltang_execution_set_libraries(nullptr, nullptr), GLTANG_ERR_INVALID);
-  EXPECT_EQ(gltang_execution_set_seeds(nullptr, nullptr), GLTANG_ERR_INVALID);
   EXPECT_EQ(gltang_execution_set_name(nullptr, "x"), GLTANG_ERR_INVALID);
 
   Compiled compiled("1;");

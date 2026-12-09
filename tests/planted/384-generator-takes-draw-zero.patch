@@ -1,0 +1,15 @@
+# 384 generator takes draw zero
+# defect: a generator is seeded with the engine's hash seed, draw 0 of the context's seed
+# caught by: testRandom (Random.EachGeneratorTakesTheNextDrawOfTheContextsSeed and the master-seed tests)
+#
+--- a/src/vm/libvalue.c
++++ b/src/vm/libvalue.c
+@@ -125,7 +125,7 @@
+  * hash seed, which this engine does not use yet, so generators take 1, 2, ...
+  */
+ static uint64_t next_seed(GLTANG_Execution * exec) {
+-  return grcore_context_seed_draw(exec->context, 1u + exec->generators++);
++  return grcore_context_seed_draw(exec->context, exec->generators++);
+ }
+ 
+ static GLTANG_Value rng_new(GLTANG_Execution * exec, uint64_t seed, bool is_global) {

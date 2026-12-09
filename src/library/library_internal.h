@@ -38,7 +38,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <ghoti.io/lang-tang/library.h>
-#include <ghoti.io/lang-tang/seeds.h>
 
 /** @brief What a member is. */
 typedef enum {
@@ -113,11 +112,5 @@ GLTANG_Library * gltang_library_attach(GLTANG_Library * library);
 
 /** @brief The built-in registry root: `math` and `random`. Static, sealed. */
 const GLTANG_Library * gltang_library_builtins(void);
-
-/** @brief The standard splitmix64 step: mixes `state` advanced by the golden gamma. */
-uint64_t gltang_splitmix64_mix(uint64_t state);
-
-/** @brief Operating-system entropy; false when there is none. */
-bool gltang_entropy(void * bytes, size_t length);
 
 #endif /* GHOTI_IO_GLTANG_LIBRARY_LIBRARY_INTERNAL_H */

@@ -544,14 +544,10 @@ TEST(Sealing, SettersAreRefusedOnceTheExecutionHasStarted) {
   Compiled compiled("1;");
   Context context(compiled.program);
   GLTANG_Library * library = make_library(nullptr);
-  GLTANG_SeedSequence * seeds = nullptr;
-  ASSERT_EQ(gltang_seeds_create(1, &seeds), GLTANG_OK);
   ASSERT_EQ(gltang_execution_set_libraries(context.execution, library), GLTANG_OK);
   ASSERT_TRUE(context.execute());
   EXPECT_EQ(gltang_execution_set_libraries(context.execution, library), GLTANG_ERR_INVALID);
-  EXPECT_EQ(gltang_execution_set_seeds(context.execution, seeds), GLTANG_ERR_INVALID);
   EXPECT_EQ(gltang_execution_set_name(context.execution, "x"), GLTANG_ERR_INVALID);
-  gltang_seeds_destroy(seeds);
   gltang_library_release(library);
 }
 
@@ -565,9 +561,7 @@ struct Reentry {
   GLTANG_Execution * execution = nullptr;
   GRCORE_Context * context = nullptr;
   GLTANG_Library * library = nullptr;
-  GLTANG_SeedSequence * seeds = nullptr;
   GLTANG_Result set_libraries = GLTANG_OK;
-  GLTANG_Result set_seeds = GLTANG_OK;
   GLTANG_Result set_name = GLTANG_OK;
   GRCORE_Result resumed = GRCORE_OK;
   GRCORE_Result ran = GRCORE_OK;
@@ -578,7 +572,6 @@ bool reenters(GLTANG_NativeCall * call, void * user) {
   Reentry * r = static_cast<Reentry *>(user);
   r->called = true;
   r->set_libraries = gltang_execution_set_libraries(r->execution, r->library);
-  r->set_seeds = gltang_execution_set_seeds(r->execution, r->seeds);
   r->set_name = gltang_execution_set_name(r->execution, "inside");
   GRCORE_Outcome outcome;
   r->resumed = grcore_resume(r->context, &outcome);
@@ -596,17 +589,14 @@ TEST(Callback, ANativeCannotRunTheContextOrChangeTheExecutionAndTheRunIsUnaffect
   reentry.execution = context.execution;
   reentry.context = context.context;
   reentry.library = make_library(nullptr);
-  ASSERT_EQ(gltang_seeds_create(1, &reentry.seeds), GLTANG_OK);
   ASSERT_EQ(gltang_library_add_native(context.library(), "f", reenters, &reentry), GLTANG_OK);
   ASSERT_TRUE(context.execute());
   EXPECT_TRUE(reentry.called);
   EXPECT_EQ(reentry.set_libraries, GLTANG_ERR_INVALID);
-  EXPECT_EQ(reentry.set_seeds, GLTANG_ERR_INVALID);
   EXPECT_EQ(reentry.set_name, GLTANG_ERR_INVALID);
   EXPECT_EQ(reentry.resumed, GRCORE_ERR_INVALID);
   EXPECT_EQ(reentry.ran, GRCORE_ERR_INVALID);
   EXPECT_EQ(context.raw(), "a5b");
-  gltang_seeds_destroy(reentry.seeds);
   gltang_library_release(reentry.library);
 }
 

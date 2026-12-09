@@ -294,6 +294,7 @@ static void engine_open(Engine * e, GLTANG_Program * program, uint64_t fuel) {
   GRCORE_Options * options = NULL;
   GRHEAP_Options * heap_options = NULL;
   if (grcore_group_create(NULL, NULL, &e->group) != GRCORE_OK
+      || grcore_group_seed(e->group, 1) != GRCORE_OK /* the random cases draw the same numbers every run */
       || grcore_options_create(NULL, &options) != GRCORE_OK
       || grheap_options_create(NULL, &heap_options) != GRHEAP_OK) {
     setup_failed("a group");
@@ -641,14 +642,6 @@ static void setup_statement_polls(GLTANG_Execution * execution) {
   if (gltang_execution_set_statement_polls(execution, true) != GLTANG_OK) {
     setup_failed("statement polls");
   }
-}
-
-static void setup_seeds(GLTANG_Execution * execution) {
-  GLTANG_SeedSequence * seeds = NULL;
-  if (gltang_seeds_create(1, &seeds) != GLTANG_OK || gltang_execution_set_seeds(execution, seeds) != GLTANG_OK) {
-    setup_failed("a seed sequence");
-  }
-  gltang_seeds_destroy(seeds);
 }
 
 static uint64_t use_member_run(uint64_t iterations, double * elapsed) {
@@ -1939,7 +1932,7 @@ static uint64_t swallowed_errors_run(uint64_t iterations, double * elapsed) {
 }
 
 static uint64_t random_global_run(uint64_t iterations, double * elapsed) {
-  return run_source_with("use random; s = 0; for (i = 0; i < 1000; i += 1) { s += random.global.next_int % 7; } s;", iterations, elapsed, GLTANG_KIND_INTEGER, 0, setup_seeds);
+  return run_source_with("use random; s = 0; for (i = 0; i < 1000; i += 1) { s += random.global.next_int % 7; } s;", iterations, elapsed, GLTANG_KIND_INTEGER, 0, NULL);
 }
 
 /* Four statements to a loop iteration, so that the statement boundary is a

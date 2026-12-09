@@ -93,8 +93,6 @@ expect_fail 'labels/planted-stable-engine (the execution API labelled stable)' \
   'execution.h is labelled stable but must be free' "$L" "$FIX/labels/planted-stable-engine"
 expect_fail 'labels/planted-stable-library (the host library API labelled stable)' \
   'library.h is labelled stable but must be free' "$L" "$FIX/labels/planted-stable-library"
-expect_fail 'labels/planted-free-seeds (the seed sequence labelled free)' \
-  'seeds.h is labelled free but must be stable' "$L" "$FIX/labels/planted-free-seeds"
 expect_fail 'labels/planted-free-description (the host-value API labelled free)' \
   'description.h is labelled free but must be stable' "$L" "$FIX/labels/planted-free-description"
 expect_fail 'labels/planted-free-encoding (the segment tag the stable API names labelled free)' \

@@ -12,6 +12,7 @@
 #include <thread>
 
 using tt::Compiled;
+using tt::Config;
 using tt::Context;
 
 namespace {
@@ -24,13 +25,24 @@ uint64_t splitmix64(uint64_t x) {
   return z ^ (z >> 31);
 }
 
-// The numbers the program prints, as a vector.
-std::vector<int64_t> integers_of(const std::string & source, GLTANG_SeedSequence * seeds) {
+/// The seed of the context made first in a group whose master seed is `master`, and draw `index` of it: the
+/// construction of the group's seed sequence, written out independently of the library.
+uint64_t context_seed(uint64_t master) {
+  return splitmix64(master);
+}
+uint64_t draw(uint64_t seed, uint64_t index) {
+  return splitmix64(seed + index * 0x9E3779B97F4A7C15ull);
+}
+
+/// The numbers the program prints, as a vector. `master`: the group's master seed, or none (entropy).
+std::vector<int64_t> integers_of(const std::string & source, const uint64_t * master) {
   Compiled compiled(source);
-  Context context(compiled.program);
-  if (seeds) {
-    EXPECT_EQ(gltang_execution_set_seeds(context.execution, seeds), GLTANG_OK);
+  Config config;
+  if (master) {
+    config.has_master_seed = true;
+    config.master_seed = *master;
   }
+  Context context(compiled.program, config);
   EXPECT_TRUE(context.execute());
   std::vector<int64_t> out;
   for (size_t i = 0;; ++i) {
@@ -178,60 +190,46 @@ TEST(Random, TheMethodIsAFunctionValueBoundToItsGenerator) {
 }
 
 // ---------------------------------------------------------------------------
-// One generator per execution, from the sequence (D-003)
+// One generator per execution, from the group's seed sequence (D-003, AD-25)
 // ---------------------------------------------------------------------------
 
 TEST(Random, TwoExecutionsWithOneMasterSeedGetTheSameSequence) {
   const char * source = "use random; [random.global.next_int, random.global.next_int, random.default.next_int, random.global.next_int];";
-  GLTANG_SeedSequence * a = nullptr;
-  GLTANG_SeedSequence * b = nullptr;
-  ASSERT_EQ(gltang_seeds_create(7, &a), GLTANG_OK);
-  ASSERT_EQ(gltang_seeds_create(7, &b), GLTANG_OK);
-  auto first = integers_of(source, a);
-  auto second = integers_of(source, b);
+  const uint64_t master = 7;
+  auto first = integers_of(source, &master);
+  auto second = integers_of(source, &master);
   ASSERT_EQ(first.size(), 4u);
   EXPECT_EQ(first, second);
-  // And it is the sequence's: the global took draw 0, the default draw 1.
-  std::mt19937_64 global(splitmix64(7)), dflt(splitmix64(7 + 0x9E3779B97F4A7C15ull));
+  // And it is the construction's: the global took draw 1 of the context's seed, the default draw 2 (draw 0 is the
+  // engine's hash seed, which a generator never takes).
+  std::mt19937_64 global(draw(context_seed(master), 1)), dflt(draw(context_seed(master), 2));
   EXPECT_EQ((uint64_t)first[0], global());
   EXPECT_EQ((uint64_t)first[1], global());
   EXPECT_EQ((uint64_t)first[2], dflt());
   EXPECT_EQ((uint64_t)first[3], global());
-  gltang_seeds_destroy(a);
-  gltang_seeds_destroy(b);
 }
 
-TEST(Random, TwoExecutionsOfOneSequenceDiffer) {
-  const char * source = "use random; [random.global.next_int, random.global.next_int];";
-  GLTANG_SeedSequence * seeds = nullptr;
-  ASSERT_EQ(gltang_seeds_create(7, &seeds), GLTANG_OK);
-  auto first = integers_of(source, seeds);
-  auto second = integers_of(source, seeds);
-  EXPECT_NE(first, second);
-  EXPECT_EQ(gltang_seeds_master(seeds), 7u);
-  gltang_seeds_destroy(seeds);
+TEST(Random, AnotherMasterSeedGivesAnotherSequence) {
+  const char * source = "use random; [random.global.next_int, random.default.next_int];";
+  const uint64_t seven = 7, eight = 8;
+  EXPECT_NE(integers_of(source, &seven), integers_of(source, &eight));
 }
 
 TEST(Random, TheOrderOfFirstUseDecidesWhichDrawAGeneratorTakes) {
-  GLTANG_SeedSequence * a = nullptr;
-  GLTANG_SeedSequence * b = nullptr;
-  ASSERT_EQ(gltang_seeds_create(3, &a), GLTANG_OK);
-  ASSERT_EQ(gltang_seeds_create(3, &b), GLTANG_OK);
-  auto global_first = integers_of("use random; g = random.global.next_int; d = random.default.next_int; [g, d];", a);
-  auto default_first = integers_of("use random; d = random.default.next_int; g = random.global.next_int; [g, d];", b);
+  const uint64_t master = 3;
+  auto global_first = integers_of("use random; g = random.global.next_int; d = random.default.next_int; [g, d];", &master);
+  auto default_first = integers_of("use random; d = random.default.next_int; g = random.global.next_int; [g, d];", &master);
   ASSERT_EQ(global_first.size(), 2u);
-  EXPECT_EQ(global_first[0], default_first[1]) << "the global took draw 0 in the first and draw 1 in the second";
+  EXPECT_EQ(global_first[0], default_first[1]) << "the global took draw 1 in the first and draw 2 in the second";
   EXPECT_NE(global_first[0], default_first[0]);
-  gltang_seeds_destroy(a);
-  gltang_seeds_destroy(b);
 }
 
-TEST(Random, WithNoSequenceAnExecutionMakesAPrivateOneFromEntropy) {
+TEST(Random, WithNoMasterSeedTheGroupDrawsEntropy) {
   const char * source = "use random; [random.global.next_int, random.default.next_int];";
   auto first = integers_of(source, nullptr);
   auto second = integers_of(source, nullptr);
   ASSERT_EQ(first.size(), 2u);
-  EXPECT_NE(first, second) << "two private sequences are two entropy draws; equal numbers are a 2^-128 event";
+  EXPECT_NE(first, second) << "two groups are two entropy draws; equal numbers are a 2^-128 event";
   EXPECT_NE(first[0], first[1]);
 }
 
@@ -242,96 +240,44 @@ TEST(Random, DefaultIsANewGeneratorOnEachAccessAndGlobalIsTheSameOne) {
   EXPECT_EQ(second.context.describe(), "[true]");
 }
 
-TEST(Random, TwoContextsInOneProcessHaveTheirOwnGlobals) {
-  GLTANG_SeedSequence * seeds = nullptr;
-  ASSERT_EQ(gltang_seeds_create(11, &seeds), GLTANG_OK);
-  Compiled compiled("use random; random.global.next_int;");
-  Context one(compiled.program);
-  Context two(compiled.program);
-  ASSERT_EQ(gltang_execution_set_seeds(one.execution, seeds), GLTANG_OK);
-  ASSERT_EQ(gltang_execution_set_seeds(two.execution, seeds), GLTANG_OK);
-  ASSERT_TRUE(one.execute());
-  ASSERT_TRUE(two.execute());
-  EXPECT_EQ((uint64_t)one.integer(), std::mt19937_64(splitmix64(11))());
-  EXPECT_EQ((uint64_t)two.integer(), std::mt19937_64(splitmix64(11 + 0x9E3779B97F4A7C15ull))());
-  gltang_seeds_destroy(seeds);
-}
-
-// ---------------------------------------------------------------------------
-// The seed sequence itself
-// ---------------------------------------------------------------------------
-
-TEST(Seeds, DrawKIsSplitmix64OfTheMasterPlusKGamma) {
-  GLTANG_SeedSequence * seeds = nullptr;
-  ASSERT_EQ(gltang_seeds_create(0x123456789abcdefull, &seeds), GLTANG_OK);
-  for (uint64_t k = 0; k < 20; ++k) {
-    EXPECT_EQ(gltang_seeds_next(seeds), splitmix64(0x123456789abcdefull + k * 0x9E3779B97F4A7C15ull)) << k;
-  }
-  // splitmix64 of zero is the generator's well-known first output.
-  GLTANG_SeedSequence * zero = nullptr;
-  ASSERT_EQ(gltang_seeds_create(0, &zero), GLTANG_OK);
-  EXPECT_EQ(gltang_seeds_next(zero), 0xE220A8397B1DCDAFull);
-  gltang_seeds_destroy(zero);
-  gltang_seeds_destroy(seeds);
-}
-
-TEST(Seeds, ManyThreadsDrawDistinctSeedsFromOneSequence) {
-  GLTANG_SeedSequence * seeds = nullptr;
-  ASSERT_EQ(gltang_seeds_create(99, &seeds), GLTANG_OK);
-  std::vector<std::vector<uint64_t>> drawn(4);
-  std::vector<std::thread> threads;
-  for (int t = 0; t < 4; ++t) {
-    threads.emplace_back([&, t]() {
-      for (int i = 0; i < 2000; ++i) {
-        drawn[t].push_back(gltang_seeds_next(seeds));
-      }
-    });
-  }
-  for (auto & t : threads) {
-    t.join();
-  }
-  std::set<uint64_t> all;
-  for (auto & d : drawn) {
-    all.insert(d.begin(), d.end());
-  }
-  EXPECT_EQ(all.size(), 8000u) << "every draw is a different counter value";
-  // And they are exactly the first 8000 draws of the sequence.
-  std::set<uint64_t> expected;
-  for (uint64_t k = 0; k < 8000; ++k) {
-    expected.insert(splitmix64(99 + k * 0x9E3779B97F4A7C15ull));
-  }
-  EXPECT_EQ(all, expected);
-  gltang_seeds_destroy(seeds);
-}
-
-TEST(Seeds, TheRandomSequenceTakesEntropyAndTheReferencesCount) {
-  GLTANG_SeedSequence * a = nullptr;
-  GLTANG_SeedSequence * b = nullptr;
-  ASSERT_EQ(gltang_seeds_create_random(&a), GLTANG_OK);
-  ASSERT_EQ(gltang_seeds_create_random(&b), GLTANG_OK);
-  EXPECT_NE(gltang_seeds_master(a), gltang_seeds_master(b));
-  EXPECT_EQ(gltang_seeds_retain(a), a);
-  gltang_seeds_destroy(a);
-  gltang_seeds_next(a);  // still alive: one reference left
-  gltang_seeds_destroy(a);
-  gltang_seeds_destroy(b);
-  gltang_seeds_destroy(nullptr);
-  EXPECT_EQ(gltang_seeds_next(nullptr), 0u);
-  EXPECT_EQ(gltang_seeds_master(nullptr), 0u);
-  EXPECT_EQ(gltang_seeds_retain(nullptr), nullptr);
-  EXPECT_EQ(gltang_seeds_create(1, nullptr), GLTANG_ERR_INVALID);
-  EXPECT_EQ(gltang_seeds_create_random(nullptr), GLTANG_ERR_INVALID);
-}
-
-TEST(Seeds, AnExecutionKeepsItsSequenceAliveAfterTheHostLetsGo) {
-  GLTANG_SeedSequence * seeds = nullptr;
-  ASSERT_EQ(gltang_seeds_create(5, &seeds), GLTANG_OK);
-  Compiled compiled("use random; random.global.next_int;");
-  Context context(compiled.program);
-  ASSERT_EQ(gltang_execution_set_seeds(context.execution, seeds), GLTANG_OK);
-  gltang_seeds_destroy(seeds);
+TEST(Random, EachGeneratorTakesTheNextDrawOfTheContextsSeed) {
+  // Read the seed from the context itself, so that the test fails if the engine used the master seed or a counter of
+  // its own: five defaults take draws 1 to 5, in the order they are read.
+  Config config;
+  config.has_master_seed = true;
+  config.master_seed = 11;
+  Compiled compiled("use random; [random.default.next_int, random.default.next_int, random.default.next_int, random.default.next_int, random.default.next_int];");
+  Context context(compiled.program, config);
   ASSERT_TRUE(context.execute());
-  EXPECT_EQ((uint64_t)context.integer(), std::mt19937_64(splitmix64(5))());
+  const uint64_t seed = grcore_context_seed(context.context);
+  EXPECT_EQ(seed, context_seed(11));
+  for (uint64_t k = 1; k <= 5; ++k) {
+    EXPECT_EQ((uint64_t)context.element(k - 1).integer(), std::mt19937_64(grcore_context_seed_draw(context.context, k))()) << k;
+  }
+}
+
+TEST(Random, AContextHasOneExecutionSoItsGeneratorsNeverShareADraw) {
+  // The generators are counted per execution and the draws are per context, which is sound only while an execution
+  // owns its context: a second one is refused, and the first is unaffected.
+  Compiled compiled("use random; random.default.next_int;");
+  Context context(compiled.program);
+  Compiled other("1;");
+  GLTANG_Execution * second = nullptr;
+  EXPECT_EQ(gltang_execution_create(context.context, other.program, &second), GLTANG_ERR_INVALID);
+  EXPECT_EQ(second, nullptr);
+  ASSERT_TRUE(context.execute());
+  EXPECT_TRUE(context.is_integer());
+}
+
+TEST(Random, TheMasterSeedOfTheGroupIsWhatTheHostSet) {
+  Config config;
+  config.has_master_seed = true;
+  config.master_seed = 0x123456789abcdefull;
+  Compiled compiled("use random; random.global.next_int;");
+  Context context(compiled.program, config);
+  EXPECT_EQ(grcore_group_master_seed(context.group), 0x123456789abcdefull);
+  ASSERT_TRUE(context.execute());
+  EXPECT_EQ((uint64_t)context.integer(), std::mt19937_64(draw(context_seed(0x123456789abcdefull), 1))());
 }
 
 int main(int argc, char ** argv) {

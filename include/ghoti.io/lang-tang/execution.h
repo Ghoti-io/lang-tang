@@ -35,8 +35,9 @@
  *
  * What the host gives the program is in library.h (`math`, `random`, values,
  * native functions and templates, attached with ::gltang_execution_set_libraries
- * or ::gltang_program_set_libraries), and where its random numbers come from is
- * in seeds.h. The setters here are refused with ::GLTANG_ERR_INVALID once the
+ * or ::gltang_program_set_libraries). Its random numbers come from the seed of
+ * its context, which is a draw of the group's master seed (::grcore_group_seed).
+ * The setters here are refused with ::GLTANG_ERR_INVALID once the
  * execution has started, and from inside a host function (a native function or
  * a factory): see library.h for that contract.
  *
@@ -53,7 +54,6 @@
 #include <ghoti.io/lang-tang/core.h>
 #include <ghoti.io/lang-tang/library.h>
 #include <ghoti.io/lang-tang/program.h>
-#include <ghoti.io/lang-tang/seeds.h>
 #include <ghoti.io/lang-tang/type.h>
 #include <ghoti.io/lang-tang/value.h>
 #include <ghoti.io/runtime-core/b/context.h>
@@ -145,21 +145,6 @@ GLTANG_API void gltang_execution_destroy(GLTANG_Execution * execution);
  */
 GLTANG_API GLTANG_Result gltang_execution_set_libraries(
     GLTANG_Execution * execution, GLTANG_Library * library);
-
-/**
- * @brief Sets the seed sequence the execution's generators are seeded from.
- *
- * `random.global` takes the next seed the first time it is read, and every read
- * of `random.default` takes one. Without a sequence, the execution makes a
- * private one from operating-system entropy when it first needs a seed. The
- * sequence is retained.
- *
- * @param execution The execution.
- * @param seeds The sequence, or NULL for none.
- * @return As ::gltang_execution_set_libraries.
- */
-GLTANG_API GLTANG_Result gltang_execution_set_seeds(
-    GLTANG_Execution * execution, GLTANG_SeedSequence * seeds);
 
 /**
  * @brief Names the main program for the error list (the template an error

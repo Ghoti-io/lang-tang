@@ -119,17 +119,13 @@ static GLTANG_Value template_value(GLTANG_Execution * exec, const GLTANG_Library
 // Generators (CAP-6, AD-25)
 // ---------------------------------------------------------------------------
 
-/** The next seed of the execution's sequence; makes a private one from entropy first if there is none. */
-static bool next_seed(GLTANG_Execution * exec, uint64_t * seed) {
-  if (!exec->seeds) {
-    GLTANG_SeedSequence * seeds = NULL;
-    if (gltang_seeds_create_random(&seeds) != GLTANG_OK) {
-      return false;
-    }
-    exec->seeds = seeds;
-  }
-  *seed = gltang_seeds_next(exec->seeds);
-  return true;
+/**
+ * The seed of the next generator: a draw of the context's seed (runtime-core), a pure function of the group's master
+ * seed, the order its contexts were made in and how many generators this execution has made. Draw 0 is the engine's
+ * hash seed, which this engine does not use yet, so generators take 1, 2, ...
+ */
+static uint64_t next_seed(GLTANG_Execution * exec) {
+  return grcore_context_seed_draw(exec->context, 1u + exec->generators++);
 }
 
 static GLTANG_Value rng_new(GLTANG_Execution * exec, uint64_t seed, bool is_global) {
@@ -288,11 +284,7 @@ GLTANG_Value gltang_vm_member_value(GLTANG_Execution * exec, const GLTANG_Librar
         case GLTANG_BUILTIN_RANDOM_GLOBAL: {
           // One per execution, made on first access.
           if (!exec->roots[GLTANG_ROOT_RANDOM]) {
-            uint64_t seed;
-            if (!next_seed(exec, &seed)) {
-              return gltang_vm_make_error(exec, GLTANG_ERROR_HOST_FAILED);
-            }
-            GLTANG_Value rng = rng_new(exec, seed, true);
+            GLTANG_Value rng = rng_new(exec, next_seed(exec), true);
             if (rng == GLTANG_V_UNWIND || rng == exec->roots[GLTANG_ROOT_OOM]) {
               return rng;
             }
@@ -301,11 +293,7 @@ GLTANG_Value gltang_vm_member_value(GLTANG_Execution * exec, const GLTANG_Librar
           return exec->roots[GLTANG_ROOT_RANDOM];
         }
         case GLTANG_BUILTIN_RANDOM_DEFAULT: {
-          uint64_t seed;
-          if (!next_seed(exec, &seed)) {
-            return gltang_vm_make_error(exec, GLTANG_ERROR_HOST_FAILED);
-          }
-          return rng_new(exec, seed, false);
+          return rng_new(exec, next_seed(exec), false);
         }
         case GLTANG_BUILTIN_RANDOM_SEEDED:
           return native_value(exec, member, GLTANG_BUILTIN_RANDOM_SEEDED, GLTANG_V_NULL);

@@ -530,11 +530,13 @@ any of them (the spec): `use` binds a value, calling a value is a call, and an
 error is still a value. Two readings of the architecture are made here, because
 it did not settle them.
 
-1. **The seed sequence is lang-tang's.** AD-25 and CAP-6 say a generator's seed
-   comes from "the group's seed sequence", and runtime-core's group has no policy
-   slot for one. The sequence is `GLTANG_SeedSequence` (`seeds.h`), which the
-   host makes once per group and hands to each execution. Moving it into
-   runtime-core is a later story's, and only the place the host puts it changes.
+1. **The seed sequence is the group's.** AD-25 and CAP-6 say a generator's seed
+   comes from "the group's seed sequence": one master seed per group, which the
+   host may set (`grcore_group_seed`, before the group's first context is
+   made), and from which each context takes a seed of its own. This engine took
+   its own sequence (`GLTANG_SeedSequence`) while the group had none, and
+   retired it when the group's was built; see "The seed sequence and the
+   generator per context".
 2. **AD-21's three scope outcomes are the host policy of a template
    registration.** "Nothing, completed segments, pause" are
    `GLTANG_SCOPE_EMPTY`, `GLTANG_SCOPE_SEGMENTS` and `GLTANG_SCOPE_PAUSE`, chosen
@@ -1475,37 +1477,48 @@ none (the weak pass is about 25 ns a cell).
 
 ### The seed sequence and the generator per context
 
-A `GLTANG_SeedSequence` holds a master seed and an atomic counter. Draw `k` is
-`splitmix64(master + k * 0x9E3779B97F4A7C15)` in the standard construction (the
-state is advanced by the golden gamma, then mixed), so any thread may draw, two
-sequences from one master give one series, and the first draw of master 0 is the
-generator's well known first output (`tests/unit/test_random.cpp` checks both,
-and that 8,000 draws from four threads are exactly the first 8,000). The master
-seed is the host's, or operating-system entropy (`getrandom`, then
-`/dev/urandom`, or `rand_s` on Windows). No generator is seeded from a clock.
+The group holds one master seed (`grcore_group_seed`, or operating-system
+entropy from `getrandom`, then `/dev/urandom`, or `rand_s` on Windows, when the
+host sets none), and each context takes the next draw of it as its own seed when
+it is made. Draw `i` of a context's seed is `splitmix64` of the seed advanced `i`
+golden gammas (`grcore_context_seed_draw`), a pure function of the seed and `i`.
+No generator is seeded from a clock.
 
-Each execution has **one** `random.global`, made on first access with the next
-seed of its sequence, and `random.default` is a **new** generator on every access,
-seeded from the same sequence. `random.seeded(n)` is bit-exact with
-`std::mt19937_64(n)` - the state is cutil's `gcu_random_mt64_*` - so `next_int` is
-the next 64-bit word as a signed integer, `next_float` is
+Each execution has **one** `random.global`, made on first access, and
+`random.default` is a **new** generator on every access. The n-th generator an
+execution makes (counting from 0, whichever of the two it is) takes draw `1 + n`
+of its context's seed: draw 0 is the engine's hash seed in runtime-core's
+contract, which this engine does not use yet and does not give to a generator.
+The count is in the execution and in a snapshot, so a restored run does not
+give a new generator the seed of one already made. Counting per execution is
+sound because the draws are per context and an execution owns its context: a
+context has at most one execution, and a second `gltang_execution_create` on it
+is refused (`tests/unit/test_random.cpp` shows that). `random.seeded(n)` is
+bit-exact with `std::mt19937_64(n)` - the state is cutil's `gcu_random_mt64_*` -
+so `next_int` is the next 64-bit word as a signed integer, `next_float` is
 `(word >> 11) * 2^-53` and `next_bool` the low bit, and a negative `n` is its
 two's complement. `set_seed(n)` reseeds and returns the generator, except on the
 global, where it is the error `Cannot change the seed of the global random number
 generator`. Arguments are checked in ctang's order: the count, then the kind, then
-the global's refusal. With no sequence attached, an execution makes a private one
-from entropy the first time it needs a seed. Two executions given one master seed
-and one order of first use get the same numbers: the global's draw is the first
-one drawn, so which of `global` and `default` is read first decides which takes
-draw 0, which a test shows.
+the global's refusal.
 
-**Why it is in lang-tang.** runtime-core is the frame protocol and the context,
-and a seed is a language library's business: AD-25 puts the policy in the group,
-but the group has no slot for it yet, and a `GLTANG_SeedSequence` in a header that
-includes only stable ones (`seeds.h`) is what the host needs today. Moving it is a
-change to where the host puts a pointer. **Rejected: a clock-seeded `default`**
-(ctang), which makes two runs of one program differ for no reason. **Rejected: one
-process-wide generator**, which two contexts on two threads would race on.
+For one master seed, one order in which the group's contexts are made and one
+order of first use of a generator within an execution, the numbers are the same
+on every run, and which of `global` and `default` is read first decides which
+takes draw 1, which a test shows. They no longer depend on how two executions'
+first uses interleave in time, as they did when the executions shared one
+counter. A snapshot restores into an execution whose context has its own seed:
+a generator already made continues from its state, and one not yet made takes
+its draw from the destination's seed.
+
+**History.** Before the group's sequence existed this engine kept its own: a
+`GLTANG_SeedSequence` in `seeds.h` (a master seed and an atomic counter shared by
+every execution it was handed to; draw `k` was `splitmix64(master + k * gamma)`),
+set with `gltang_execution_set_seeds`. A given master seed therefore gives other
+numbers than it did then, and the sequence and its header are gone.
+**Rejected: a clock-seeded `default`** (ctang), which makes two runs of one
+program differ for no reason. **Rejected: one process-wide generator**, which two
+contexts on two threads would race on.
 
 ### The error list
 
@@ -1673,9 +1686,9 @@ decides the verdict (AD-21); the engine only knows where the call boundary is.
 
 ### Labels
 
-`seeds.h`, `description.h`, `encoding.h`, `valuekind.h` and `handle.h` are the host headers that are
+`description.h`, `encoding.h`, `valuekind.h` and `handle.h` are the host headers that are
 `stable`: they include only stable headers (`core.h`, `allocator.h`) and are the C
-embedding API's host entry for the seed and for a host-built value. `encoding.h`
+embedding API's host entry for a host-built value. `encoding.h`
 holds `GLTANG_String_Type`, which `unicodeString.h` (free) used to hold, so that
 `description.h` can name the segment tag without including a free header; the
 enum is the same and `unicodeString.h` includes the new header, so nothing is
@@ -1687,8 +1700,8 @@ object names `GLTANG_ErrorKind` and `GLTANG_ValueKind`, all of which are free
 (`program.h`, `value.h`). The error list is read through `execution.h`, which is
 free for the same reason that it names the execution. Making the host API stable
 means deciding to freeze those, and `tools/check-labels.sh` still fails an
-unlabelled or doubly labelled header; two fixtures show that `library.h` labelled
-stable and `seeds.h` labelled free are refused.
+unlabelled or doubly labelled header; a fixture shows that `library.h` labelled
+stable is refused.
 
 **`execution.h` stays `free` (decided with Corey, 2026-10-05, when story 15's
 text called it `stable`).** Promoting it needs `value.h`, `program.h` and
@@ -2501,7 +2514,7 @@ operation, and the log-everything switch is run with every allocation failed in
 turn, until a run in which none was. The requirement is an answer (a correct
 result, the `Out of memory` value, or `ERR_OOM`), no crash and no live block
 after the context is gone, and the run in which no allocation failed must equal
-the baseline's. The library and the seed sequence, which are plain cutil memory
+the baseline's. The library, which is plain cutil memory
 built before any context, are swept with the wrapped `malloc` of the parser's
 sweep.
 
@@ -2569,7 +2582,7 @@ but could - so no test binary is named to this gate.
 
 `tools/check-labels.sh` classifies each header by name: the C embedding API
 (`core.h`, `parse.h`, `libver.h`, `macros.h`, `namespace.h`, `allocator.h`,
-`seeds.h`, the umbrella) is `stable`; everything under `ast/`, the headers the AST
+the umbrella) is `stable`; everything under `ast/`, the headers the AST
 is built on, and the engine's (`bytecode.h`, `program.h`, `compile.h`, `value.h`,
 `execution.h`, `library.h`) are `free`: they are new, and a header joins the stable set by a
 decision to freeze it. A header in neither list fails, so a new header is a decision
@@ -4432,11 +4445,12 @@ roots, temporaries and constants cache (as slots, in the image), the state and
 pause location, the output so far, the error list. Supplied again, as for a fresh
 run: the group, the options and budgets (fuel used starts at zero in the restored
 context and the limits are the destination's), the page provider and allocator,
-the port and requests, the program, the libraries, the seed sequence, the name,
+the port and requests, the program, the libraries, the group's master seed, the name,
 the halt and logging switches, the statement polls and the JIT threshold. A
 generator `random.global` that had been created continues from where it was (its
 state is in the image); one that had not is made, when first used, from the
-*destination's* sequence (a test makes the answer depend on the sequence to show
+*destination's* seed, at the draw after the generators the source had made (the
+count is in the image; a test makes the answer depend on the master seed to show
 which one it was).
 
 **The program is the destination's, and is checked.** The snapshot records the
@@ -4781,7 +4795,7 @@ byte of a `fuzz_run` input picks script or template (bit 0), enters every error 
 creation (bit 1) and halts on the first (bit 2). The harness registers a native
 function, a `user` library, a string, and three templates with tiny scope budgets
 under the three policies (a finishing one under EMPTY, a runaway one under PAUSE,
-and one that calls the first and divides by zero under SEGMENTS), a seed sequence, and a cap of 64 on the error
+and one that calls the first and divides by zero under SEGMENTS), a master seed, and a cap of 64 on the error
 list, so the fuzzer reaches resolution, native calls, scopes and the list; six
 seed files under `tests/fuzz/corpus/run/` do, and are replayed in `make test`. `make fuzz-replay` feeds
 every corpus and seed file once through the same entry points in an ordinary gcc

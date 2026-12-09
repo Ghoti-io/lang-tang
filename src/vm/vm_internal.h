@@ -64,7 +64,7 @@
 #include <ghoti.io/lang-tang/execution.h>
 #include <ghoti.io/lang-tang/handle.h>
 #include <ghoti.io/lang-tang/library.h>
-#include <ghoti.io/lang-tang/seeds.h>
+#include <ghoti.io/runtime-core/b/seeds.h>
 #include <ghoti.io/lang-tang/value.h>
 #include <ghoti.io/runtime-core/a/activation.h>
 #include <ghoti.io/runtime-core/a/budget_scope.h>
@@ -628,7 +628,7 @@ struct GLTANG_Execution {
   GLTANG_OutputSinkFn sink;     ///< Output delivered as prints finish, or NULL.
   void * sink_user;
   size_t sink_delivered;        ///< Bytes of the main output already given to the sink.
-  GLTANG_SeedSequence * seeds;
+  uint64_t generators;          ///< Generators this execution has made: the next one takes draw `1 + generators` of the context's seed (draw 0 is the engine's hash seed). In a snapshot.
   const char * name;            ///< The main template's name, for the error list; NULL for the default.
   char * name_storage;          ///< Owns `name`.
 

@@ -15,7 +15,7 @@ script under fuel, memory and call-depth budgets (a run can pause, resume or
 unwind), the host API over it - libraries (`math`, `random` and the host's own,
 native functions, lazy factories), an error list that records the errors a
 program swallowed, template calls that each run under a budget scope of their
-own, and a random generator per context seeded from a sequence the host owns -
+own, and a random generator per context seeded from the group's master seed -
 the `tang` command, the divergence ledger, and the oracle that parses and runs
 every corpus file and 12,000 generated programs on both engines and compares the
 output and the result with ctang's. The verification suite is also shown to fail:
@@ -177,7 +177,7 @@ stable ones.
 | `allocator.h` | stable | `GLTANG_Allocator`, `gltang_allocator_default`, `gltang_allocator` (the one the library allocates through) |
 | `ast/*.h`, `location.h`, `unicodeString.h` | free | the node classes and what they are built on; the compiler reads them, so their shape may change |
 | `compile.h`, `program.h`, `bytecode.h` | free | `gltang_compile`, the immutable reference-counted `GLTANG_Program`, the opcode table |
-| `execution.h`, `value.h` | free | `GLTANG_Execution` (a program on a runtime-core context), its entry point for `grcore_run`, the result, output and error-origin accessors, the heap codec, the setters (`set_libraries`, `set_seeds`, `set_name`, `set_log_all_errors`, `set_halt_on_error`, `set_statement_polls`, `set_error_limit`), the baseline JIT's host API (`gltang_execution_set_jit_threshold`, `gltang_execution_jit_stats`, `gltang_jit_built`) and the error list (`gltang_execution_error*`), and context snapshots (`gltang_snapshot_take`, `gltang_snapshot_restore`, `_retain`, `_release`, `_size`) |
+| `execution.h`, `value.h` | free | `GLTANG_Execution` (a program on a runtime-core context), its entry point for `grcore_run`, the result, output and error-origin accessors, the heap codec, the setters (`set_libraries`, `set_name`, `set_log_all_errors`, `set_halt_on_error`, `set_statement_polls`, `set_error_limit`), the baseline JIT's host API (`gltang_execution_set_jit_threshold`, `gltang_execution_jit_stats`, `gltang_jit_built`) and the error list (`gltang_execution_error*`), and context snapshots (`gltang_snapshot_take`, `gltang_snapshot_restore`, `_retain`, `_release`, `_size`) |
 | `library.h` | free | `GLTANG_Library`: a sealed, reference-counted table of members (values, described values, native functions, templates, sub-libraries, lazy factories) for `use`, and the call object a native function reads its arguments from |
 | `description.h` | stable | `GLTANG_ValueDescription` and `gltang_value_*`: a host-built value (null, boolean, integer, float, tagged string, array, map) in the host's memory, with limits, that a program reaches as a fresh copy: handed over by `gltang_library_add_value`, `gltang_library_add_value_factory` and `gltang_call_return_value` |
 | `handle.h` | stable | `GLTANG_Handle`: how a native function or a factory reads and builds the program's values (`gltang_handle_*`, `gltang_call_arg`, `gltang_call_return_handle`), strings with the tag of every segment, frames, persistent handles, natives bound to a value, libraries made at run time |
@@ -185,7 +185,6 @@ stable ones.
 | `type.h` | stable | host-defined value types: `GLTANG_TypeDescriptor` (a size-prefixed table of operations: arithmetic, comparison, attribute, index, slice, iteration, call, cast, print, and the ones that may ask for a guest call), the sealed, reference-counted `GLTANG_TypeRegistry` an execution attaches (`gltang_execution_attach_types`, declared here with `gltang_snapshot_refused_type`, so the host-type API is all in a stable header), and the reflection rule; instances of the one `custom` kind are made and read through `handle.h` (`gltang_handle_make_custom`, `gltang_handle_custom_*`) |
 | `valuekind.h` | stable | `GLTANG_ValueKind` (`value.h` includes it) |
 | `encoding.h` | stable | `GLTANG_String_Type`, the segment tag a string carries (`unicodeString.h` includes it) |
-| `seeds.h` | stable | `GLTANG_SeedSequence`: the master seed and atomic counter that every execution's `random.global` and `random.default` are seeded from |
 
 **Who owns what.** A parse result owns its tree and `gltang_tree_destroy` frees
 it. The root and every node are borrowed from the tree. Memory is cutil's
@@ -199,8 +198,7 @@ result is `GLTANG_ERR_FORMAT`.
 calls. A paused context may be resumed on a different thread. A library is
 sealed when it is attached and may then be read by any number of contexts on any
 number of threads; so is a type registry, except that one holding a type that is
-not `thread_safe` belongs to the first context that attaches it. A seed sequence
-may be drawn from by any thread. A native
+not `thread_safe` belongs to the first context that attaches it. The master seed is the group's: set it with `grcore_group_seed` before the first context is made. A native
 function runs on the context's owner thread inside the run, cannot pause, and
 cannot call back into the execution that is running it (design.md, "The callback
 contract"); one that wants guest code called asks for it (`gltang_call_guest`) and

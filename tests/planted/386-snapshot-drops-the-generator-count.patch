@@ -1,0 +1,15 @@
+# 386 snapshot drops the generator count
+# defect: a restored execution starts counting generators from zero and repeats the seed of one already made
+# caught by: testSnapshot (SnapshotRandom.TheGeneratorsAlreadyMadeAreCounted...)
+#
+--- a/src/vm/snapshot.c
++++ b/src/vm/snapshot.c
+@@ -975,7 +975,7 @@
+   exec->error_count = exec->error_capacity = p.error_count;
+   exec->errors_dropped = p.dropped;
+   exec->main_act.result_lost = p.result_lost != 0;
+-  exec->generators = p.generators;
++  exec->generators = 0; /* planted */
+   exec->current_function = (uint32_t)p.current_function;
+   exec->current_offset = (uint32_t)p.current_offset;
+   exec->state = (GLTANG_ExecutionState)p.state;

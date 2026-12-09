@@ -30,7 +30,7 @@
 #include <ghoti.io/lang-tang/execution.h>
 #include <ghoti.io/lang-tang/lang-tang.h>
 #include <ghoti.io/lang-tang/library.h>
-#include <ghoti.io/lang-tang/seeds.h>
+#include <ghoti.io/runtime-core/b/seeds.h>
 #include <ghoti.io/runtime-core/runtime-core.h>
 #include <ghoti.io/runtime-heap/runtime-heap.h>
 // The relocation arm links a runtime-heap built with RELOCATE=yes, which
@@ -283,6 +283,10 @@ struct Config {
   /// that another engine configured might. Every slot of this engine names its
   /// own codec, so a run must not notice.
   bool foreign_heap_codec = false;
+  /// The group's master seed, set before the context is made (grcore_group_seed). Otherwise the group draws
+  /// operating-system entropy, as it does for any host.
+  bool has_master_seed = false;
+  uint64_t master_seed = 0;
   long fail_at = 0;                   ///< Fail the Nth allocation of the run (0: never).
   // The instruments, each three-way: -1 takes the environment's choice
   // (GRHEAP_TORTURE, GRHEAP_VERIFY, GLTANG_TEST_MOVING_STACK, which is how a
@@ -437,6 +441,10 @@ class Context {
     do {
       if (grcore_group_create(&tracker.allocator, &tracker.pages, &group) != GRCORE_OK) {
         created = GLTANG_ERR_OOM;
+        break;
+      }
+      if (config.has_master_seed && grcore_group_seed(group, config.master_seed) != GRCORE_OK) {
+        created = GLTANG_ERR_INTERNAL;
         break;
       }
       if (grcore_options_create(&tracker.allocator, &options) != GRCORE_OK) {

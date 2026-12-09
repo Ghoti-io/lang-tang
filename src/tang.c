@@ -84,7 +84,7 @@
 #include <ghoti.io/lang-tang/lang-tang.h>
 #include <ghoti.io/lang-tang/compile.h>
 #include <ghoti.io/lang-tang/execution.h>
-#include <ghoti.io/lang-tang/seeds.h>
+#include <ghoti.io/runtime-core/b/seeds.h>
 #include <ghoti.io/runtime-core/runtime-core.h>
 #include <ghoti.io/runtime-heap/runtime-heap.h>
 #ifdef GLTANG_WITH_DEBUG
@@ -406,12 +406,15 @@ static int run_tree(const GLTANG_Tree * tree, const char * name, const Options *
   GRHEAP_Options * heap_options = NULL;
   GRHEAP_Heap * heap = NULL;
   GLTANG_Execution * execution = NULL;
-  GLTANG_SeedSequence * seeds = NULL;
 #ifdef GLTANG_WITH_DEBUG
   DebugHost debug;
   memset(&debug, 0, sizeof(debug));
 #endif
   GRCORE_Result step = grcore_group_create(NULL, NULL, &group);
+  // The master seed is the group's, and is set before its first context is made.
+  if (step == GRCORE_OK && options->has_seed) {
+    step = grcore_group_seed(group, options->seed);
+  }
   if (step == GRCORE_OK) {
     step = grcore_options_create(NULL, &core_options);
   }
@@ -457,15 +460,9 @@ static int run_tree(const GLTANG_Tree * tree, const char * name, const Options *
     goto done;
   }
 
-  // The host's switches: the main program's name in the error list, the seed
-  // sequence, and the two error switches. All are set before the run starts.
+  // The host's switches: the main program's name in the error list and
+  // the two error switches. All are set before the run starts.
   GLTANG_Result configured = gltang_execution_set_name(execution, "main");
-  if (configured == GLTANG_OK && options->has_seed) {
-    configured = gltang_seeds_create(options->seed, &seeds);
-    if (configured == GLTANG_OK) {
-      configured = gltang_execution_set_seeds(execution, seeds);
-    }
-  }
   if (configured == GLTANG_OK) {
     configured = gltang_execution_set_log_all_errors(execution, options->log_errors);
   }
@@ -600,7 +597,6 @@ done:
   }
   grheap_options_destroy(heap_options);
   grcore_options_destroy(core_options);
-  gltang_seeds_destroy(seeds);
   if (group) {
     grcore_group_destroy(group);
   }

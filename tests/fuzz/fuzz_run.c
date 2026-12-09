@@ -32,7 +32,7 @@
 #include <ghoti.io/lang-tang/execution.h>
 #include <ghoti.io/lang-tang/lang-tang.h>
 #include <ghoti.io/lang-tang/library.h>
-#include <ghoti.io/lang-tang/seeds.h>
+#include <ghoti.io/runtime-core/b/seeds.h>
 #include <ghoti.io/lang-tang/program.h>
 #include <ghoti.io/lang-tang/value.h>
 #include <ghoti.io/runtime-core/runtime-core.h>
@@ -134,8 +134,8 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   GLTANG_Execution * execution = NULL;
   GLTANG_Program * template_programs[3] = {NULL, NULL, NULL};
   GLTANG_Library * library = NULL;
-  GLTANG_SeedSequence * seeds = NULL;
   if (grcore_group_create(NULL, NULL, &group) == GRCORE_OK
+      && grcore_group_seed(group, 1) == GRCORE_OK
       && grcore_options_create(NULL, &options) == GRCORE_OK
       && grheap_options_create(NULL, &heap_options) == GRHEAP_OK) {
     grcore_options_set_fuel(options, 20000);
@@ -145,14 +145,11 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
     if (grcore_context_create(group, options, &context) == GRCORE_OK
         && grheap_heap_create(context, heap_options, &heap) == GRHEAP_OK
         && gltang_execution_create(context, program, &execution) == GLTANG_OK) {
-      // The host API: libraries, templates, a seed sequence, and the error
+      // The host API: libraries, templates, and the error
       // switches (the second and third bits of the first byte).
       library = fuzz_library(template_programs);
       if (library) {
         (void)gltang_execution_set_libraries(execution, library);
-      }
-      if (gltang_seeds_create(1, &seeds) == GLTANG_OK) {
-        (void)gltang_execution_set_seeds(execution, seeds);
       }
       (void)gltang_execution_set_name(execution, "fuzz");
       (void)gltang_execution_set_log_all_errors(execution, (data[0] & 2) != 0);
@@ -196,7 +193,6 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size) {
   if (group) {
     grcore_group_destroy(group);
   }
-  gltang_seeds_destroy(seeds);
   gltang_library_release(library);
   for (size_t i = 0; i < 3; ++i) {
     gltang_program_release(template_programs[i]);
