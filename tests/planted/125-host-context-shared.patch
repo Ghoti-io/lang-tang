@@ -4,7 +4,7 @@
 #
 --- a/src/vm/execution.c
 +++ b/src/vm/execution.c
-@@ -648,16 +648,18 @@
+@@ -689,16 +689,18 @@
    return GLTANG_OK;
  }
  
@@ -23,10 +23,10 @@
 +  return execution && !execution->destroyed ? host_context_shared : NULL;
  }
  
- GLTANG_Result gltang_execution_set_output_sink(GLTANG_Execution * execution, GLTANG_OutputSinkFn sink, void * user) {
+ GRCORE_Context * gltang_call_context(const GLTANG_NativeCall * call) {
 --- a/src/vm/handle.c
 +++ b/src/vm/handle.c
-@@ -224,7 +224,7 @@
+@@ -249,7 +249,7 @@
  }
  
  void * gltang_call_host_context(const GLTANG_NativeCall * call) {

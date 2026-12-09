@@ -454,6 +454,25 @@ TEST(NativeCalls, AResumableNativeIsCalledFromCompiledCodeAndItsRequestLeavesBef
   EXPECT_EQ(jit.stats.deopts, 0u) << "neither leave is an exit";
 }
 
+TEST(NativeCalls, ANativeThatIsNotResumableCalledAsAValueIsMadeFromCompiledCode) {
+  // A native held as a value (a parameter here; a bound method an attribute answers, `account.can("edit")`, in a
+  // page) is a CALL the declarations do not name. Until it went through the value-call thunk too, one that is not
+  // resumable was the exit it was. `sum` returns at once; `reenter` calls guest code back in a nested activation.
+  GLTANG_REQUIRE_JIT_BACKEND();
+  Scenario sc = native_scenario(
+      "function leaf(x) { return x + 100; }\n"
+      "function call2(f, a, b) { return f(a, b); }\n"
+      "function run() { use sum; use reenter; s = 0; i = 0; while (i < 10) { s = s + call2(sum, i, 1) + call2(reenter, leaf, i); i = i + 1; } return s; }\n"
+      "print(run()); print(run());\n");
+  Outcome plain, jit;
+  expect_same(sc, &plain, &jit);
+  ASSERT_FALSE(HasFailure());
+  EXPECT_EQ(jit.raw, "11101110") << "sum(i, 1) is i + 2 (sum weights each argument by its position), reenter(leaf, i) is i + 100";
+  EXPECT_EQ(jit.stats.deopts, 0u) << "no call of a native value left compiled code";
+  EXPECT_GE(jit.stats.native_calls, 30u) << "the calls of the native values were made from compiled code";
+  expect_clean_natives(jit);
+}
+
 TEST(NativeCalls, AResumableNativePausedInsideTheGuestCodeItAsksForResumesToTheUninterruptedOutput) {
   GLTANG_REQUIRE_JIT_BACKEND();
   for (uint64_t step : {7u, 13u, 40u}) {
@@ -552,9 +571,10 @@ TEST(NativeCalls, ARetiredCodeListStaysWithinTheDiscardedFunctionsWhenTheDiscard
   const int kFunctions = n && *n && std::atoi(n) > 0 ? std::atoi(n) : (tt::heavy_instruments() ? 12 : 40);
   std::string source = "M = " + std::string(kSourceMax) + ";\nuse reenter;\n";
   for (int i = 0; i < kFunctions; ++i) {
-    // `x * 2` of SMALL_MAX fails its guard (`x + x` is the interpreter's `+` called from compiled
-    // code since spec-template-compiled story 3, with no exit).
-    source += "function f" + std::to_string(i) + "(x) { return x * 2; }\n";
+    // `-(-x - 1)` of SMALL_MAX fails the unary minus's guard (its operand is SMALL_MIN). `x + x` and
+    // `x * 2` do not leave: a binary operator past its inline path is the interpreter's operator
+    // called from compiled code.
+    source += "function f" + std::to_string(i) + "(x) { return -(-x - 1); }\n";
   }
   const int kGroup = 40;
   const int kGroups = (kFunctions + kGroup - 1) / kGroup;
@@ -613,7 +633,7 @@ TEST(NativeCalls, TheExitsAtLibraryCallSitesCountTowardTheDiscardLimitOnlyForThe
   EXPECT_EQ(jit.stats.functions_discarded, 0u) << "a status is not an exit of the function";
 }
 
-TEST(NativeCalls, ALibraryCallWithTooManyArgumentsOrACalleeNothingNamesStaysAnExitWithTheInterpretersValue) {
+TEST(NativeCalls, ALibraryCallWithTooManyArgumentsStaysAnExitAndACalleeNothingNamesIsCalledAsAValue) {
   GLTANG_REQUIRE_JIT_BACKEND();
   Scenario sc = native_scenario(
       "function good(n) { use inc; s = 0; i = 0; while (i < n) { s = inc(s); i = i + 1; } return s; }\n"
@@ -623,7 +643,9 @@ TEST(NativeCalls, ALibraryCallWithTooManyArgumentsOrACalleeNothingNamesStaysAnEx
   Outcome plain, jit;
   expect_same(sc, &plain, &jit);
   EXPECT_EQ(plain.raw, "10" "1496" "5") << "sum of 1..16 weighted by position is 1496";
-  EXPECT_EQ(jit.stats.native_calls, 10u) << "only the calls of `good` are compiled: sixteen arguments and a parameter's value are exits";
+  // Sixteen arguments are more than a native call takes, an exit. A parameter's value (a native nothing names) is
+  // called through the value-call thunk, as a native value is.
+  EXPECT_EQ(jit.stats.native_calls, 11u) << "the ten calls of `good` and the parameter's call are compiled; sixteen arguments are an exit";
 }
 
 

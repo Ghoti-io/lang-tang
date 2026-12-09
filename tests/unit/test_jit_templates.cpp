@@ -227,8 +227,8 @@ TEST(JitTemplates, ATemplateWhoseFirstOperationIsTextIsCompiledAndItsTextAndClea
 
 TEST(JitTemplates, APrintOfAnErrorLogsItAsPrintedAndAppendsNothing) {
   GLTANG_REQUIRE_JIT_BACKEND();
-  // The error is made by the top level (1 / 0 is a guard exit in compiled code) and
-  // printed by the compiled `f`.
+  // The error is made by the top level (1 / 0, the interpreter's division called from
+  // compiled code) and printed by the compiled `f`.
   Scenario sc = scenario("function f(e) { r = print(e); print(\"|\"); return r; }\nx = f(1 / 0);\nx;\n");
   Outcome plain, jit;
   expect_same(sc, &plain, &jit);
@@ -241,7 +241,7 @@ TEST(JitTemplates, APrintOfAnErrorLogsItAsPrintedAndAppendsNothing) {
   EXPECT_EQ(jit.result, plain.result);
   EXPECT_EQ(jit.result.find("Division by zero"), std::string::npos) << jit.result;
   EXPECT_EQ(jit.stats.output_calls, 2u);
-  EXPECT_EQ(jit.stats.deopts, 1u) << "the top level's one exit is its 1 / 0, where the interpreter makes the error";
+  EXPECT_EQ(jit.stats.deopts, 0u) << "1 / 0 is the interpreter's division called from compiled code, and nothing leaves";
 }
 
 TEST(JitTemplates, ALargePrintPollsAsOftenChargesTheSameFuelAndAScopeThatRunsOutInsideItStopsAtTheSamePoll) {
@@ -1055,8 +1055,9 @@ TEST(JitTemplates, ALongConcatenationAndALongSlicePollAsOftenAndAScopeThatRunsOu
     EXPECT_GE(render[1], 1u) << "the render polled inside its compiled call";
     EXPECT_GE(substring[1], 1u) << "the index of the long grapheme polled inside its compiled call";
     EXPECT_EQ(jit.stats.functions_discarded, 0u);
-    // The top level's one exit is its array repeat (`* 3000`, an array operand of `*`).
-    EXPECT_EQ(jit.stats.deopts, 1u);
+    // The array repeat (`* 3000`, an array operand of `*`) is the interpreter's `*` called from
+    // compiled code: nothing leaves.
+    EXPECT_EQ(jit.stats.deopts, 0u);
   }
   // A template whose scope runs out inside one of its long concatenations: the helper reports
   // the unwind, compiled code leaves through the chain deopt, and the run goes on as interpreted.

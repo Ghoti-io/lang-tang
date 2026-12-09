@@ -6,7 +6,7 @@
 #
 --- a/src/jit/build.c
 +++ b/src/jit/build.c
-@@ -1757,7 +1757,7 @@
+@@ -2889,7 +2889,7 @@
      case GLTANG_OP_CONST:
        if (!c->raw_off && float_constant(c, a, &k)) {
          // The interpreter's double, bit for bit, as the register's immediate.
@@ -14,4 +14,4 @@
 +        B(grjit_builder_const(c->b, c->stack_f[d], (int64_t)(uint32_t)k));  /* planted: 32 bits */
        }
        else if (!small_int_constant(c, a, &k)) {
-         // A string (inline_op takes no other): the call charges its fuel.
+         // A string, a boxed integer, or a float where raw doubles are off: the call charges its fuel.

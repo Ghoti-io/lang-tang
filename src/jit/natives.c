@@ -867,11 +867,13 @@ static GRJIT_NativeResult thunk_set_attr(void * context, uint64_t execution, uin
 }
 
 /**
- * The `CALL` of a value compiled code tested is an instance of a host type or a resumable native
+ * The `CALL` of a value compiled code tested is an instance of a host type or a native value
  * (gltang_jit_value_callable; any other callee it does not name is the exit it was): the instance's
- * `call`, standing at the instruction, or the native as the interpreter calls it, each with the
- * interpreter's suspend mode, so a request leaves before the call. A resumable native's own status (a
- * native that asks to leave) is kept, as call_n keeps a library native's.
+ * `call`, standing at the instruction, or the native as the interpreter calls it. An instance and a
+ * resumable native run with the interpreter's suspend mode, so a request leaves before the call; a
+ * native that is not resumable (a bound method an attribute answered, `account.can`) is entered as
+ * call_n enters a library native. A native's own status (a native that asks to leave) is kept, as
+ * call_n keeps a library native's.
  */
 static GRJIT_NativeResult call_value(void * context, uint64_t callee, size_t argc, const uint64_t * args) {
   GLTANG_Execution * exec = gltang_vm_execution_of(context);
@@ -893,6 +895,9 @@ static GRJIT_NativeResult call_value(void * context, uint64_t callee, size_t arg
     return answered(exec, r);
   }
   ++exec->jit_stats.native_calls;
+  if (!(((const GLTANG_NativeObject *)gltang_object(callee))->builtin & GLTANG_NATIVE_RESUMABLE_BIT)) {
+    return finished(exec, gltang_vm_call_native(exec, callee, argc, args, true), true);
+  }
   exec->suspend_mode = 1;
   GLTANG_Value r = gltang_vm_call_native(exec, callee, argc, args, true);
   GRJIT_NativeResult result = answered(exec, r);

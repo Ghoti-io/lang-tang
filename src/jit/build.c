@@ -393,10 +393,11 @@ static bool inline_op(const Ctx * c, GLTANG_Opcode op, uint32_t a) {
     case GLTANG_OP_FUNC:
       return a < c->program->function_count;
     case GLTANG_OP_CONST:
-      // A string constant is the execution's cached heap string, made on its first use:
-      // whether it is made yet is not known here, so it is a call of the interpreter's
-      // `gltang_vm_constant` (story 3), through the table.
-      return small_int_constant(c, a, &unused) || (!c->raw_off && float_constant(c, a, &unused)) || (c->natives_on && string_constant(c, a));
+      // A small integer and a raw float are immediates. Any other constant (a string, an integer
+      // outside the small range, a float where raw doubles are off) is the execution's cached heap
+      // value, made on its first use: whether it is made yet is not known here, so it is a call of
+      // the interpreter's `gltang_vm_constant` (story 3 for strings), through the table.
+      return small_int_constant(c, a, &unused) || (!c->raw_off && float_constant(c, a, &unused)) || (c->natives_on && a < c->program->constant_count);
     // The value operations (spec-template-compiled story 3): calls of the interpreter's own
     // index and slice, through the table. `ATTR` and `+` are decided where they are emitted
     // (a library's member, a map's fast path of story 4d, the small-integer path).
@@ -1466,12 +1467,6 @@ static void free_prod(Ctx * c) {
   }
 }
 
-/**
- * The analysis, repeated until no call that the walk went on past is unnamable
- * at the end of it: a merge can leave a callee operand with two producers after
- * the walk had already treated the call as a call and gone on to what follows,
- * and that call is then an exit, which makes what follows it unreachable.
- */
 /** The static decline's test over the last analysis (see compile): every reachable end is the box exit, and the code has no loop. */
 static bool declines_expected(const Ctx * c, size_t n) {
   bool expected_end = false, other_end = false;
@@ -1485,6 +1480,12 @@ static bool declines_expected(const Ctx * c, size_t n) {
   return expected_end && !other_end && !c->back_branch;
 }
 
+/**
+ * The analysis, repeated until no call that the walk went on past is unnamable
+ * at the end of it: a merge can leave a callee operand with two producers after
+ * the walk had already treated the call as a call and gone on to what follows,
+ * and that call is then an exit, which makes what follows it unreachable.
+ */
 static GLTANG_Result analyse(Ctx * c) {
   for (;;) {
     c->conflict = false;
@@ -2345,9 +2346,13 @@ static void slow_custom_or_exit(Ctx * c, uint32_t i, uint32_t d, uint32_t pa, ui
 }
 
 /**
- * The end of an operator's inline path begun with begin_slow_path: the operator of a host-defined
- * operand through the binary helper (the interpreter's operator), its result in `d - 2`, joined with
- * the inline result.
+ * The end of an operator's inline path begun with begin_slow_path: whatever the inline path's guards
+ * refused (an operand that is no small integer, a result outside the inline range, a zero divisor) is
+ * the binary helper, the interpreter's own operator (gltang_vm_op_binary, which the interpreter's
+ * `- * / %` and comparisons call for every such operand), its result in `d - 2`, joined with the
+ * inline result. A host-defined operand goes to its type there; a string, a boolean, null, a boxed
+ * float or an error is the language's answer made as the interpreter makes it, so the operator does
+ * not leave compiled code. `+` has called the same helper since story 3.
  */
 static void end_binary_slow_path(Ctx * c, uint32_t i, uint32_t d, GLTANG_Opcode op, GRJIT_BlockId slow) {
   GRJIT_BlockId join = 0;
@@ -2355,7 +2360,6 @@ static void end_binary_slow_path(Ctx * c, uint32_t i, uint32_t d, GLTANG_Opcode 
   new_block(c, &join);
   branch_to(c, join);  // the inline path, with its fuel
   set_block(c, slow);
-  slow_custom_or_exit(c, i, d, d - 2u, d - 1u);
   GRJIT_Operand args[3] = {I((int64_t)op), V(c->stack[d - 2u]), V(c->stack[d - 1u])};
   emit_native(c, i, d, GLTANG_JIT_NATIVE_BINARY, args, 3, c->stack[d - 2u], d - 1u);  // the thunk charges the fuel
   branch_to(c, join);
@@ -2554,8 +2558,8 @@ static void emit_iter_next(Ctx * c, uint32_t i, uint32_t d, uint32_t h) {
   c->open = false;
 }
 
-/** A string `CONST k`: the execution's cached string, made on first use (the call records the position only then, as the interpreter's SYNC is only then). */
-static void emit_string_const(Ctx * c, uint32_t i, uint32_t d, uint32_t a) {
+/** A `CONST k` that is not an immediate (a string, a boxed integer, a float where raw doubles are off): the execution's cached value, made on first use (the call records the position only then, as the interpreter's SYNC is only then). */
+static void emit_heap_const(Ctx * c, uint32_t i, uint32_t d, uint32_t a) {
   set_stack_kind(c, d, KIND_REF);  // the value lands in position d, whatever was left there
   GRJIT_Operand args[2] = {I((int64_t)a), I((int64_t)(((uint64_t)c->function_index << 32) | i))};
   emit_native_at(c, i, d, GLTANG_JIT_NATIVE_CONST, args, 2, c->stack[d], d + 1u, false);
@@ -2888,8 +2892,8 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
         B(grjit_builder_const(c->b, c->stack_f[d], k));
       }
       else if (!small_int_constant(c, a, &k)) {
-        // A string (inline_op takes no other): the call charges its fuel.
-        emit_string_const(c, i, d, a);
+        // A string, a boxed integer, or a float where raw doubles are off: the call charges its fuel.
+        emit_heap_const(c, i, d, a);
         break;
       }
       else {
@@ -3150,6 +3154,8 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
           cmp(c, GRJIT_CMP_NE, t[TMP_D], V(t[TMP_Y]), I(-1));
           bin(c, GRJIT_OP_OR, t[TMP_U], V(t[TMP_C]), V(t[TMP_D]));
           guard(c, V(t[TMP_U]), i, d);
+          // A quotient outside the small range (SMALL_MIN / -1) is the helper's too.
+          c->guard_to_on = true;
         }
         bin(c, GRJIT_OP_DIV_S, t[TMP_R], V(t[TMP_X]), V(t[TMP_Y]));
         guard_in_range(c, t[TMP_R], i, d);

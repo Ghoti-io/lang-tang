@@ -1,0 +1,18 @@
+# 412 a comparison past its small-integer path is a guard exit
+# defect: the comparisons have no slow path, so `x == null`, `role == "admin"` and a comparison of a
+#   float or a boxed integer leave compiled code at every call, as before the operators called the
+#   interpreter's operator
+# caught by: every operator over strings, null, booleans, a boxed integer, a float and an error, with no
+#   exit (testJit)
+#
+--- a/src/jit/build.c
++++ b/src/jit/build.c
+@@ -3245,7 +3245,7 @@
+         }
+         break;
+       }
+-      const bool slow_path = c->natives_on;
++      const bool slow_path = false;  /* planted: no slow path for a comparison */
+       GRJIT_BlockId slow = 0;
+       if (slow_path) {
+         begin_slow_path(c, &slow);

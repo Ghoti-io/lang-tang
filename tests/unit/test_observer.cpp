@@ -1004,8 +1004,9 @@ TEST(Observer, ACompiledValueOperationThatPollsInsideShowsTheInterpretersFrameAt
   if (jit_backend_present()) {
     // Measured over value_cases() as they stand: the count changes with the programs or with which
     // operations compile, and either is a change to look at (152 at story 3; story 4's literals,
-    // casts and copies, and its three programs, make it 331).
-    EXPECT_EQ(value_calls, 331u) << "the value operations ran in compiled code";
+    // casts and copies, and its three programs, make it 331; every binary operator past its inline path
+    // calling the interpreter's operator, 332).
+    EXPECT_EQ(value_calls, 332u) << "the value operations ran in compiled code";
     EXPECT_GE(unwinds, 1u) << "a scope ran out inside a compiled value operation";
   }
 }

@@ -146,7 +146,7 @@ TEST(Jit, TheThresholdIsRefusedOnceTheRunHasStarted) {
 // Guards and deoptimization
 // ---------------------------------------------------------------------------
 
-TEST(Jit, IntegerOverflowInsideCompiledCodeDeoptimizesAndTheInterpreterBoxesTheResult) {
+TEST(Jit, IntegerOverflowIsBoxedByTheInterpretersOperatorAndOnlyUnaryMinusLeaves) {
   GLTANG_REQUIRE_JIT_BACKEND();
   Scenario sc;
   sc.source =
@@ -163,16 +163,16 @@ TEST(Jit, IntegerOverflowInsideCompiledCodeDeoptimizesAndTheInterpreterBoxesTheR
   Outcome plain, jit;
   expect_same(sc, &plain, &jit);
   EXPECT_NE(plain.raw.find("576460752303423488"), std::string::npos) << plain.raw;
-  // `-`, `*` and unary minus leave at an overflow and the interpreter boxes the result:
-  // sub(-M - 1, 1), mul(M, 2), mul(536870912, 2) (an operand past the product guard) and
-  // neg(-M - 1). Since spec-template-compiled story 3 `+` does not: add(M, 1) is the
-  // interpreter's `+` called from compiled code, which boxes the sum, with no exit.
-  EXPECT_EQ(jit.stats.deopts, 4u);
+  // A binary operator past its inline path is the interpreter's operator called from compiled
+  // code, which boxes the result, with no exit: add(M, 1) (since spec-template-compiled story 3),
+  // and sub(-M - 1, 1), mul(M, 2) and mul(536870912, 2) (an operand past the product guard).
+  // Unary minus still leaves at an overflow, and the interpreter boxes neg(-M - 1).
+  EXPECT_EQ(jit.stats.deopts, 1u) << "neg(-M - 1), the one exit";
   EXPECT_EQ(add_deopts, 0) << "add's overflow made no exit";
-  EXPECT_EQ(jit.stats.value_calls, 1u) << "add(M, 1), the one sum outside the small-integer range";
-  // The first exit (sub's) rebuilds the top level too, which then runs in the interpreter
-  // and enters each of the eight calls after it: one entry of the top level and eight.
-  EXPECT_EQ(jit.stats.entries, 9u);
+  EXPECT_EQ(jit.stats.value_calls, 4u) << "add(M, 1), sub(-M - 1, 1), mul(M, 2) and mul(536870912, 2)";
+  // neg's exit rebuilds the top level too, which then runs in the interpreter and enters the one
+  // call after it, neg(7): one entry of the top level and one.
+  EXPECT_EQ(jit.stats.entries, 2u);
 }
 
 TEST(Jit, ATemplateFunctionDeoptimizesWithItsProgramQualifiedCallToken) {
@@ -182,9 +182,10 @@ TEST(Jit, ATemplateFunctionDeoptimizesWithItsProgramQualifiedCallToken) {
   sc.script = true;
   Part t;
   t.name = "t";
-  // `a - 1`: a string operand is a guard exit. (`a + 1` was one until spec-template-compiled
-  // story 3, which made `"x" + 1` the interpreter's concatenation called from compiled code.)
-  t.source = "function f(a) { return a - 1; } print(f(2)); print(f(\"x\"));";
+  // `-a`: a string operand is a guard exit. (`a + 1` was one until spec-template-compiled story 3,
+  // which made `"x" + 1` the interpreter's concatenation called from compiled code, and `a - 1`
+  // until the other binary operators called the interpreter's operator the same way.)
+  t.source = "function f(a) { return -a; } print(f(2)); print(f(\"x\"));";
   sc.parts.push_back(t);
   int template_function_deopts = -1;
   sc.after = [&](Context & context) {
@@ -202,7 +203,7 @@ TEST(Jit, ATemplateFunctionDeoptimizesWithItsProgramQualifiedCallToken) {
   EXPECT_EQ(jit.stats.compile_failures, 0u);
 }
 
-TEST(Jit, AnOperandThatIsNotASmallIntegerDeoptimizesAtTheOperation) {
+TEST(Jit, AnOperandThatIsNotASmallIntegerIsTheInterpretersOperatorAndOnlyNotLeaves) {
   GLTANG_REQUIRE_JIT_BACKEND();
   Scenario sc;
   sc.source =
@@ -221,14 +222,14 @@ TEST(Jit, AnOperandThatIsNotASmallIntegerDeoptimizesAtTheOperation) {
   Outcome plain, jit;
   expect_same(sc, &plain, &jit);
   EXPECT_EQ(plain.errors, jit.errors);
-  // `<`, `!` and `==` leave at each operand that is not theirs: lt("a", "b"), whose exit also
-  // rebuilds the top level, and the seven after it, called by the interpreter. Since
-  // spec-template-compiled story 3 `+` does not leave: an operand that is not a small integer
-  // (a string, a float, a boxed integer, null, an array) is the interpreter's `+` called from
-  // compiled code, whose value or error is the interpreter's.
-  EXPECT_EQ(jit.stats.deopts, 8u);
+  // A binary operator does not leave at an operand that is not a small integer (a string, a
+  // float, a boxed integer, null, an array): it is the interpreter's operator called from compiled
+  // code, whose value or error is the interpreter's (`+` since spec-template-compiled story 3, `<`
+  // and `==` since). `!` still leaves at each operand that is no boolean: not(0), whose exit also
+  // rebuilds the top level, and the two after it, called by the interpreter.
+  EXPECT_EQ(jit.stats.deopts, 3u);
   EXPECT_EQ(add_deopts, 0) << "no `+` left compiled code";
-  EXPECT_GE(jit.stats.value_calls, 7u) << "each of the seven `+` past the small-integer path was a compiled call";
+  EXPECT_GE(jit.stats.value_calls, 10u) << "each of the seven `+` and lt(\"a\", \"b\"), lt(1.5, 2), lt(null, 1) past the small-integer path was a compiled call";
 }
 
 TEST(Jit, AnOperationCompiledCodeDoesNotInlineIsAnUnconditionalExitAndTheRestRunsInTheInterpreter) {
@@ -244,7 +245,9 @@ TEST(Jit, AnOperationCompiledCodeDoesNotInlineIsAnUnconditionalExitAndTheRestRun
       "function h(x) { return x / 0; }\nprint(h(4) as string);\n";
   Outcome plain, jit;
   expect_same(sc, &plain, &jit);
-  EXPECT_GE(jit.stats.deopts, 4u);
+  // One exit at the store into a literal in each of the three calls of f. `x / 0` is the
+  // interpreter's division called from compiled code, whose error is the value, and leaves nothing.
+  EXPECT_EQ(jit.stats.deopts, 3u);
 }
 
 TEST(Jit, AFunctionWhoseBodyStartsWithAnOperationCompiledCodeLeavesIsStillCompiledBecauseALineComesFirst) {
@@ -277,11 +280,48 @@ TEST(Jit, AFunctionWhoseBodyStartsWithAnOperationCompiledCodeLeavesIsStillCompil
   EXPECT_EQ(e_jit.stats.compile_failures + i_jit.stats.compile_failures, 0u);
 }
 
+TEST(Jit, EveryBinaryOperatorOnOperandsPastItsInlinePathIsTheInterpretersOperatorCalledFromCompiledCode) {
+  GLTANG_REQUIRE_JIT_BACKEND();
+  // What a page does with values that are not small integers: compare a string with a string or
+  // with null, a boolean with a boolean, an error with null; divide by zero; subtract and multiply
+  // past the small range; and each operator of a string, null, a boolean, a boxed integer and a
+  // float word on either side. Each is the interpreter's operator called from compiled code, whose
+  // value or error is the interpreter's, and nothing leaves compiled code or is discarded. (The
+  // literal 2^59, past the small range, is the interpreter's boxed constant made from compiled code.)
+  const char * ops[] = {"==", "!=", "<", "<=", ">", ">=", "-", "*", "/", "%"};
+  const char * values[] = {"\"admin\"", "\"\"", "null", "true", "false", "576460752303423488", "1.5", "7", "0", "(1 / 0)"};
+  // f prints each result (an error prints as nothing and is entered in the list, which both tiers must agree on).
+  std::string source = "function f(a, b) { ";
+  for (const char * op : ops) {
+    source += std::string("print(a ") + op + " b); print(\",\"); ";
+  }
+  source += "return 0; }\nfunction g(role, x) { if (role == \"admin\") { return 1; } if (x == null) { return 2; } return role != x; }\n";
+  for (const char * a : values) {
+    for (const char * b : values) {
+      source += std::string("f(") + a + ", " + b + "); print(\";\");\n";
+    }
+  }
+  source += "print(g(\"admin\", 1)); print(g(\"user\", null)); print(g(\"user\", \"user\")); print(g(null, 3));\n";
+  Scenario sc;
+  sc.source = source;
+  Outcome plain, jit;
+  expect_same(sc, &plain, &jit);
+  EXPECT_EQ(plain.errors, jit.errors);
+  EXPECT_NE(plain.errors.find("Divide by zero"), std::string::npos) << "the population includes a division by zero";
+  EXPECT_NE(plain.errors.find("Modulo by zero"), std::string::npos) << "and a modulo by zero";
+  EXPECT_EQ(plain.raw.substr(plain.raw.size() - 11), "12false" "true") << plain.raw.substr(plain.raw.size() - 40);
+  EXPECT_EQ(jit.stats.deopts, 0u) << "no binary operator left compiled code";
+  EXPECT_EQ(jit.stats.functions_discarded, 0u);
+  EXPECT_EQ(jit.stats.compile_failures, 0u);
+  EXPECT_GE(jit.stats.value_calls, 100u) << "the operators past the inline path were compiled calls";
+}
+
 TEST(Jit, AFunctionThatDeoptimizesEightTimesIsDiscardedAndNeverCompiledAgain) {
   GLTANG_REQUIRE_JIT_BACKEND();
   Scenario sc;
-  // `a - 1` of a string is a guard exit (`a + 1` was one until spec-template-compiled story 3).
-  sc.source = "function f(a) { return a - 1; }\nfor (i = 0; i < 14; i += 1) { f(\"x\"); }\nprint(f(2));\n";
+  // `-a` of a string is a guard exit (`a + 1` was one until spec-template-compiled story 3, and
+  // `a - 1` until every binary operator called the interpreter's operator past its inline path).
+  sc.source = "function f(a) { return -a; }\nfor (i = 0; i < 14; i += 1) { f(\"x\"); }\nprint(f(2));\n";
   Outcome plain, jit;
   expect_same(sc, &plain, &jit);
   EXPECT_EQ(jit.stats.functions_discarded, 1u);
@@ -291,7 +331,7 @@ TEST(Jit, AFunctionThatDeoptimizesEightTimesIsDiscardedAndNeverCompiledAgain) {
   // frames (one deoptimization). The top level's entry and f's seven from the interpreter.
   EXPECT_EQ(jit.stats.deopts, 8u);
   EXPECT_EQ(jit.stats.entries, 8u);
-  EXPECT_EQ(jit.raw, "1");
+  EXPECT_EQ(jit.raw, "-2");
 }
 
 // ---------------------------------------------------------------------------

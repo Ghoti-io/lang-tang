@@ -351,15 +351,17 @@ TEST(JitArith, AGuardThatFailsInTheMiddleOfAnOperationWritesNothingAndTheRebuild
 }
 
 // ---------------------------------------------------------------------------
-// The error cases: compiled code exits at the instruction, the interpreter answers
+// The error cases: the interpreter's answer, from compiled code or at an exit
 // ---------------------------------------------------------------------------
 
-TEST(JitArith, EveryCaseTheInterpreterTurnsIntoAnErrorExitsAtTheInstructionAndTheErrorListIsTheInterpreters) {
+TEST(JitArith, EveryCaseTheInterpreterTurnsIntoAnErrorIsItsAnswerAndOnlyARawOperandsCaseExits) {
   GLTANG_REQUIRE_JIT_BACKEND();
   struct Case {
     const char * name;
-    const char * function;   ///< Defines f(a), run with a float, which has no effect before the instruction that exits.
+    const char * function;   ///< Defines f(a), run with a float, which has no effect before the instruction under test.
     bool errors;             ///< The interpreter reports an error.
+    bool exits = true;       ///< Compiled code leaves at the instruction (a raw operand's case); false: an operator of two
+                             ///< value words past its inline path, which is the interpreter's operator called from compiled code.
   };
   const Case cases[] = {
       {"float divide by +0.0", "function f(a) { x = a as float; z = x / 0.0; return 0; }", true},
@@ -367,17 +369,18 @@ TEST(JitArith, EveryCaseTheInterpreterTurnsIntoAnErrorExitsAtTheInstructionAndTh
       {"float divide by integer zero", "function f(a) { x = a as float; z = x / 0; return 0; }", true},
       {"0.0 / 0.0", "function f(a) { x = a as float; z = 0.0 / 0.0; return 0; }", true},
       {"a word divided by a raw zero", "function f(a) { x = a as float; y = x - x; z = a / y; return 0; }", true},
-      {"integer divide by zero", "function f(a) { z = 7 / (a as int - a as int); return 0; }", true},
-      {"integer modulo by zero", "function f(a) { z = 7 % (a as int - a as int); return 0; }", true},
-      {"zero over zero", "function f(a) { z = 0 / (a as int - a as int); return 0; }", true},
+      {"integer divide by zero", "function f(a) { z = 7 / (a as int - a as int); return 0; }", true, false},
+      {"integer modulo by zero", "function f(a) { z = 7 % (a as int - a as int); return 0; }", true, false},
+      {"zero over zero", "function f(a) { z = 0 / (a as int - a as int); return 0; }", true, false},
       {"modulo of a raw operand", "function f(a) { x = a as float; z = x % 2; return 0; }", true},
       {"modulo by a raw operand", "function f(a) { x = a as float; z = 2 % x; return 0; }", true},
-      {"modulo of a float word", "function f(a) { z = a % 2; return 0; }", true},
-      {"SMALL_MIN / -1", "function f(a) { z = smin / (a as int - a as int - 1); return 0; }", false},
-      // SMALL_MIN - 1, not SMALL_MAX + 1: since spec-template-compiled story 3 a sum outside the range is the
-      // interpreter's `+` called from compiled code (it boxes it), with no exit; `-` still exits at its guard.
-      {"SMALL_MIN - 1", "function f(a) { z = smin - (a as int - a as int + 1); return 0; }", false},
-      {"SMALL_MAX * 2", "function f(a) { z = smax * (a as int - a as int + 2); return 0; }", false},
+      {"modulo of a float word", "function f(a) { z = a % 2; return 0; }", true, false},
+      {"SMALL_MIN / -1", "function f(a) { z = smin / (a as int - a as int - 1); return 0; }", false, false},
+      // An integer operator's case past its inline path (a zero divisor, a result outside the small range, a float in
+      // a value word) is the interpreter's operator called from compiled code, `+` since spec-template-compiled story 3
+      // and the others since: no exit.
+      {"SMALL_MIN - 1", "function f(a) { z = smin - (a as int - a as int + 1); return 0; }", false, false},
+      {"SMALL_MAX * 2", "function f(a) { z = smax * (a as int - a as int + 2); return 0; }", false, false},
       {"as int of NaN", "function f(a) { x = a as float; z = (x - x + nan) as int; return 0; }", true},
       {"as int of an infinity", "function f(a) { x = a as float; z = (x + pinf) as int; return 0; }", true},
       {"as int of 2^59", "function f(a) { x = a as float; z = (x - x + 576460752303423488.0) as int; return 0; }", false},
@@ -408,9 +411,13 @@ TEST(JitArith, EveryCaseTheInterpreterTurnsIntoAnErrorExitsAtTheInstructionAndTh
     ASSERT_FALSE(HasFailure()) << c.name;
     EXPECT_EQ(jit.stats.compile_failures, 0u) << c.name;
     EXPECT_EQ(jit.stats.rebuild_failures, 0u) << c.name;
-    // One exit per call, at the instruction. (A float in a value word is an exit only for the call that passes the float: f(2) is an integer.)
-    const uint64_t calls_that_exit = std::strcmp(c.name, "modulo of a float word") == 0 ? 1u : std::strcmp(c.name, "a raw operand and a string") == 0 ? 0u : 2u;
-    EXPECT_EQ(jit.stats.deopts, kMain + calls_that_exit) << c.name << ": exactly one exit per call, at the instruction (nothing after it is compiled)";
+    // One exit per call where the case exits, at the instruction; none where it is the interpreter's operator called from
+    // compiled code.
+    const uint64_t calls_that_exit = !c.exits || std::strcmp(c.name, "a raw operand and a string") == 0 ? 0u : 2u;
+    EXPECT_EQ(jit.stats.deopts, kMain + calls_that_exit) << c.name << (c.exits ? ": exactly one exit per call, at the instruction (nothing after it is compiled)" : ": no exit");
+    if (!c.exits) {
+      EXPECT_GE(jit.stats.value_calls, 1u) << c.name << ": the operator was called from compiled code";
+    }
     EXPECT_EQ(plain.raw.find('[') != std::string::npos || !plain.errors.empty(), c.errors)
         << c.name << ": the interpreter " << (c.errors ? "makes" : "does not make") << " an error value (it prints in brackets or is entered in the list): " << plain.raw << " / " << plain.errors;
     EXPECT_EQ(jit.raw, plain.raw) << c.name;
@@ -430,13 +437,13 @@ TEST(JitArith, ADivisionByNaNOrInfinityIsNotAZeroDivisorAndIsCompiled) {
   EXPECT_EQ(jit.raw, "636363");
 }
 
-TEST(JitArith, IntegerDivisionAndModuloOfSmallIntegersAreCompiledAndTheRangeAndZeroCasesExit) {
+TEST(JitArith, IntegerDivisionAndModuloOfSmallIntegersAreCompiledAndTheRangeAndZeroCasesAreTheInterpretersOperator) {
   GLTANG_REQUIRE_JIT_BACKEND();
   struct Case {
     const char * a;
     const char * b;
-    bool quotient_exits;   ///< `a / b` leaves compiled code (a zero divisor, or SMALL_MIN / -1).
-    bool remainder_exits;  ///< `a % b` does (a zero divisor).
+    bool quotient_slow;   ///< `a / b` is past the inline path (a zero divisor, or SMALL_MIN / -1): the interpreter's operator.
+    bool remainder_slow;  ///< `a % b` is (a zero divisor).
   };
   const Case cases[] = {
       {"7", "2", false, false},        {"-7", "2", false, false},       {"7", "-2", false, false},      {"-7", "-2", false, false},
@@ -445,18 +452,31 @@ TEST(JitArith, IntegerDivisionAndModuloOfSmallIntegersAreCompiledAndTheRangeAndZ
       {"smin", "smin", false, false},  {"smin", "-1", true, false},     {"-7", "-1", false, false},     {"7", "0", true, true},
       {"0", "0", true, true},          {"smin", "0", true, true},       {"9", "3", false, false},       {"-9", "4", false, false},
   };
+  // The program's value calls other than the operator's (the control: 7 / 2 and 7 % 2, which are inline).
+  auto program = [](const char * op, const char * a, const char * b) {
+    return scenario(std::string(kPrelude) + "function f(a, b) { q = a " + op + " b; return q; }\n" +
+                    "print(f(" + a + ", " + b + ")); print(\" \"); print(f(" + a + ", " + b + "));\n");
+  };
+  uint64_t control[2] = {0, 0};
+  for (int which = 0; which < 2; ++which) {
+    Outcome plain, jit;
+    expect_same_compiled(program(which == 0 ? "/" : "%", "7", "2"), &plain, &jit);
+    control[which] = jit.stats.value_calls;
+  }
   for (const Case & c : cases) {
-    // Two executions, so that an exit is attributed to the quotient or to the remainder.
+    // Two executions, so that a helper call is attributed to the quotient or to the remainder.
     for (int which = 0; which < 2; ++which) {
       const char * op = which == 0 ? "/" : "%";
-      Scenario sc = scenario(std::string(kPrelude) + "function f(a, b) { q = a " + op + " b; return q; }\n" +
-          "print(f(" + c.a + ", " + c.b + ")); print(\" \"); print(f(" + c.a + ", " + c.b + "));\n");
+      Scenario sc = program(op, c.a, c.b);
       Outcome plain, jit;
       expect_same_compiled(sc, &plain, &jit);
       ASSERT_FALSE(HasFailure()) << c.a << " " << op << " " << c.b;
       EXPECT_EQ(jit.stats.compile_failures, 0u) << c.a << " " << op << " " << c.b << ": the verifier accepted the guards";
-      const bool exits = which == 0 ? c.quotient_exits : c.remainder_exits;
-      EXPECT_EQ(jit.stats.deopts, kMain + (exits ? 2u : 0u)) << c.a << " " << op << " " << c.b << ": " << (exits ? "an exit at each call" : "compiled to the end");
+      // Compiled to the end either way: a case past the inline path is the interpreter's operator called from compiled
+      // code (its error, or the boxed quotient), once in each call, and nothing else is.
+      const bool slow = which == 0 ? c.quotient_slow : c.remainder_slow;
+      EXPECT_EQ(jit.stats.deopts, kMain) << c.a << " " << op << " " << c.b << ": compiled to the end";
+      EXPECT_EQ(jit.stats.value_calls, control[which] + (slow ? 2u : 0u)) << c.a << " " << op << " " << c.b << ": " << (slow ? "the operator called at each call" : "inline");
     }
   }
   // The values themselves, where the matrix names them.
@@ -477,7 +497,7 @@ TEST(JitArith, IntegerDivisionAndModuloOfSmallIntegersAreCompiledAndTheRangeAndZ
   EXPECT_EQ(mj.stats.deopts, kMain);
 }
 
-TEST(JitArith, AnIntegerResultOutsideTheSmallIntegerRangeExitsAndTheInterpreterMakesTheBoxedInteger) {
+TEST(JitArith, AnIntegerResultOutsideTheSmallIntegerRangeIsTheInterpretersBoxedIntegerMadeFromCompiledCode) {
   GLTANG_REQUIRE_JIT_BACKEND();
   Scenario sc = scenario(std::string(kPrelude) +
       "function f(a) { x = smin / (a - 2); y = x + 1; return y; }\nfunction g(a) { x = smax + a; y = x - a; return y; }\n"
@@ -485,7 +505,10 @@ TEST(JitArith, AnIntegerResultOutsideTheSmallIntegerRangeExitsAndTheInterpreterM
   Outcome plain, jit;
   expect_same_compiled(sc, &plain, &jit);
   ASSERT_FALSE(HasFailure());
-  EXPECT_GT(jit.stats.deopts, kMain);
+  // smin / -1, smax + 1 and that sum minus 1 (a boxed integer's operand) are each the interpreter's operator called from
+  // compiled code, which makes the boxed integer: no exit.
+  EXPECT_EQ(jit.stats.deopts, kMain);
+  EXPECT_GE(jit.stats.value_calls, 3u);
   EXPECT_EQ(jit.stats.compile_failures, 0u);
 }
 
@@ -721,11 +744,12 @@ TEST(JitArith, ACompiledCallerOfACalleeTheDeclineMarkedNeverExitsAtTheCallAsARem
   EXPECT_EQ(jit.raw, plain.raw);
 }
 
-TEST(JitArith, AnInstructionReachedWithDifferentKindsOnDifferentWaysInIsAnExitThatCountsAndNotADesignedOne) {
+TEST(JitArith, AnInstructionReachedWithDifferentKindsOnDifferentWaysInMakesTheFunctionValueWordsWithNoExit) {
   GLTANG_REQUIRE_JIT_BACKEND();
-  // `print(y)` is reached from two arms that disagree on y's kind (a float constant, an integer): the merge turns every
-  // raw source of the function into an exit, so y is a value word and the print is a real exit, counted. The analysis
-  // reached the same index with both kinds; what it decided there (not the designed exit) is what the emission sees.
+  // `print(y)` is reached from two arms that disagree on y's kind (a float constant, an integer): the merge turns raw
+  // doubles off for the function, so y is a value word everywhere. The float constant was then an exit (a constant
+  // that was not an immediate), counted; it is now the interpreter's constant made from compiled code, and the print
+  // of the value word is compiled, so nothing leaves and nothing is a designed exit.
   Scenario sc = scenario(
       "function f(c, n) { if (c) { y = 1.5; } else { y = 2; } print(y); return n; }\n"
       "k = 0; while (k < 6) { f(true, k); f(false, k); k += 1; }\n");
@@ -734,7 +758,8 @@ TEST(JitArith, AnInstructionReachedWithDifferentKindsOnDifferentWaysInIsAnExitTh
   ASSERT_FALSE(HasFailure());
   EXPECT_EQ(jit.stats.functions_declined_expected, 0u);
   EXPECT_EQ(jit.stats.exits_expected, 0u);
-  EXPECT_GE(jit.stats.exits_counted, kMain + 6u);
+  EXPECT_EQ(jit.stats.exits_counted, kMain);
+  EXPECT_GE(jit.stats.value_calls, 6u) << "the float constant, made from compiled code in each call that takes its arm";
   EXPECT_EQ(jit.stats.compile_failures, 0u);
   EXPECT_EQ(jit.raw, plain.raw);
 }
@@ -768,11 +793,11 @@ TEST(JitArith, TheExitsOfAMixedProgramAreEachOfExactlyOneKind) {
 
 TEST(JitArith, AFunctionWithARealFailurePathIsStillDiscardedAtTheEighthCountedExit) {
   GLTANG_REQUIRE_JIT_BACKEND();
-  // The guard of the integer subtraction fails on every call (the difference leaves the small-integer range): a real
+  // The guard of the unary minus fails on every call (the negation of SMALL_MIN leaves the small-integer range): a real
   // failure, counted, so the function is let go at the eighth. It has no loop and no float exit, so it is compiled, not
-  // declined. (A subtraction, not `a + 1` of SMALL_MAX: since spec-template-compiled story 3 a sum outside the range is
-  // the interpreter's `+` called from compiled code, with no exit.)
-  Scenario sc = scenario(std::string("M = (0 - 576460752303423487) - 1;\nfunction f(a) { x = 1.5; return a - 1; }\n") +
+  // declined. (A unary minus, not a binary operator: past its inline path a binary operator is the interpreter's operator
+  // called from compiled code, with no exit.)
+  Scenario sc = scenario(std::string("M = (0 - 576460752303423487) - 1;\nfunction f(a) { x = 1.5; return -a; }\n") +
       "k = 0; while (k < 14) { print(f(M)); print(\",\"); k += 1; }\n");
   Outcome plain, jit;
   expect_same_compiled(sc, &plain, &jit);

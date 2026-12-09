@@ -611,11 +611,12 @@ namespace {
 // by the interpreter, whose entry polls see the reservation at zero, as they were before a top
 // level ran to its end compiled (spec-template-compiled story 2).
 const std::string kChain = std::string(kTopLevelLeaves) +
-    // SMALL_MIN, and `m - 1` fails its guard on it (`m + 1` of SMALL_MAX did until
-    // spec-template-compiled story 3 made a sum outside the range the interpreter's `+`,
-    // called from compiled code with no exit).
+    // SMALL_MIN, and `-m` fails its guard on it (`m + 1` of SMALL_MAX did until
+    // spec-template-compiled story 3 made a sum outside the range the interpreter's `+`, and
+    // `m - 1` until every binary operator past its inline path became the interpreter's
+    // operator called from compiled code, with no exit).
     "M = (0 - 576460752303423487) - 1;\n"
-    "function callee(n, m) { y = 2.5; i = 0; while (i < n) { i = i + 1; } z = m - 1; return i; }\n"
+    "function callee(n, m) { y = 2.5; i = 0; while (i < n) { i = i + 1; } z = -m; return i; }\n"
     "function caller(n, m) { x = 1.5; r = callee(n, m); s = 0; j = 0; while (j < 3) { j = j + 1; } return r; }\n"
     "print(caller(3, 1)); print(caller(3, M));\n";
 
@@ -636,7 +637,7 @@ TEST(JitFloats, AGuardThatFailsAtTheBottomOfAChainBoxesEachFramesValuesOnceAndTh
   GLTANG_JitStats st = d.stats();
   EXPECT_GE(st.calls, 1u);
   EXPECT_GE(st.deepest_chain, 1u);
-  EXPECT_EQ(st.values_boxed, 2u) << "the caller's x and the callee's y, once each, when the guard failed at the callee's `m - 1`";
+  EXPECT_EQ(st.values_boxed, 2u) << "the caller's x and the callee's y, once each, when the guard failed at the callee's `-m`";
   EXPECT_EQ(st.reservation_peak, 2u) << "the entry's extension and the callee's, summed";
   EXPECT_EQ(st.rebuild_failures, 0u);
   EXPECT_EQ(st.conversion_errors, 0u);
@@ -1439,11 +1440,11 @@ TEST(JitFloats, AFunctionMarkedNeverOrDiscardedMakesNoExtensionWhenPushedAgain) 
   EXPECT_EQ(r.d.boxes().extensions, 0u) << "...and found no raw floats in it";
   EXPECT_EQ(r.d.boxes().capacity, 0u);
   r.pop();
-  // And the real discard: a float function whose integer subtraction fails its guard on every call (a real failure,
-  // counted) is let go at the eighth. (A subtraction: a sum outside the range is the interpreter's `+` called from
-  // compiled code since spec-template-compiled story 3, with no exit.)
+  // And the real discard: a float function whose unary minus fails its guard on every call (a real failure, counted)
+  // is let go at the eighth. (A unary minus: a binary operator outside the range is the interpreter's operator called
+  // from compiled code, with no exit.)
   Driver d(
-      "M = (0 - 576460752303423487) - 1;\nfunction f(n) { x = 1.5; return n - 1; }\n"
+      "M = (0 - 576460752303423487) - 1;\nfunction f(n) { x = 1.5; return -n; }\n"
       "for (k = 0; k < 12; k += 1) { f(M); }\n",
       1, false);
   ASSERT_TRUE(d.ok());

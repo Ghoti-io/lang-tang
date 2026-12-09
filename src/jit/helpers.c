@@ -81,8 +81,7 @@ uint64_t gltang_jit_iter_next_fast(uint64_t iterator, uint64_t position) {
 }
 
 uint64_t gltang_jit_value_callable(uint64_t callee) {
-  return gltang_v_is_custom(callee)
-      || (gltang_v_is_kind(callee, GLTANG_OBJ_NATIVE) && (((const GLTANG_NativeObject *)gltang_object(callee))->builtin & GLTANG_NATIVE_RESUMABLE_BIT));
+  return gltang_v_is_custom(callee) || gltang_v_is_kind(callee, GLTANG_OBJ_NATIVE);
 }
 
 void gltang_jit_clear_result(GLTANG_Execution * exec) {

@@ -1,0 +1,17 @@
+# 411 the call of a native value that is not resumable from compiled code is an exit
+# defect: gltang_jit_value_callable takes a native only when it is resumable, so a bound method an attribute
+#   answers (`account.can("edit")`) or a native passed as a value leaves compiled code, as before
+# caught by: the natives called as values, with no exit (testNative_calls)
+#
+--- a/src/jit/helpers.c
++++ b/src/jit/helpers.c
+@@ -81,7 +81,8 @@
+ }
+ 
+ uint64_t gltang_jit_value_callable(uint64_t callee) {
+-  return gltang_v_is_custom(callee) || gltang_v_is_kind(callee, GLTANG_OBJ_NATIVE);
++  return gltang_v_is_custom(callee)  /* planted: only a resumable native */
++      || (gltang_v_is_kind(callee, GLTANG_OBJ_NATIVE) && (((const GLTANG_NativeObject *)gltang_object(callee))->builtin & GLTANG_NATIVE_RESUMABLE_BIT));
+ }
+ 
+ void gltang_jit_clear_result(GLTANG_Execution * exec) {

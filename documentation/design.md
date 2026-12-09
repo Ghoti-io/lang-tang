@@ -2995,7 +2995,11 @@ interpreter's own function, so there is one implementation of each (except the `
 - `+` keeps its small-integer path inline; where an operand is not a small integer or the sum leaves the
   range, the tests of that path branch (`guard_to`) to the slow path instead of exiting, which calls
   `gltang_vm_op_binary` (a concatenation of strings or of arrays, a string and a value converted as
-  printing it would, a boxed integer, a float object, an error). `-` and the others keep their guards.
+  printing it would, a boxed integer, a float object, an error). `-` and the others kept their guards
+  until spec-tang-host-extensibility's host work made `x == null` and `role == "admin"` (a page's
+  everyday comparisons) exit: since then every binary operator and comparison has the same slow path
+  (`end_binary_slow_path`), and so does a `CONST` that is not an immediate (a boxed integer, a float
+  where raw doubles are off), through the string constant's call.
 - `INDEX`, `SLICE` and the `ATTR` of a value that is not known to be a library call
   `gltang_vm_op_index`, `gltang_vm_op_slice` (the thunk passes the parts present and a zero for each
   absent one, which the slice copies before it allocates) and `gltang_vm_op_attr` (the name made from
@@ -3571,23 +3575,31 @@ frees the code when no JIT record is open, so a frame waiting in a chain still
 returns into it. The discard is applied after the entry's record is left.
 
 **What is compiled.** Inline: `POLL`, `LINE`, `POP`, `DUP`, `NULL`, `TRUE`,
-`FALSE`, `CONST` (a small integer or a float), `LOAD_LOCAL`, `STORE_LOCAL`,
+`FALSE`, `CONST` (a small integer or a float; any other constant is a call, below), `LOAD_LOCAL`, `STORE_LOCAL`,
 `LOAD_GLOBAL`, `FUNC`, `NEG`, `NOT`, `ADD`, `SUB`, `MUL`, `DIV`, `MOD`, `LT`, `LE`, `GT`, `GE`,
 `EQ`, `NE`, `CAST` (to int and to float), `JMP`, `JMP_FALSE`, `JMP_TRUE`, `AND`, `OR`, `RET` and `CALL` as above, the
 library `USE`, `ATTR` and `CALL` described there, the output operations `PRINT`, `PRINT_CONST` and
 `CLEAR_RESULT`, the end of a statement and of a template, `SET_RESULT`, `DISCARD`, `STORE_GLOBAL`
-and `HALT` (a return of the halted word), and the value operations, a string `CONST`, `+` past its
-small-integer path, `INDEX`, `SLICE` and the `ATTR` of any other value (calls, as above).
+and `HALT` (a return of the halted word), and the value operations, a `CONST` that is not an
+immediate (a string, an integer outside the small range, a float where raw doubles are off), every
+binary operator and comparison past its small-integer path, `INDEX`, `SLICE` and the `ATTR` of any
+other value (calls, as above).
 Each step mirrors the interpreter's own inline path: both operands carry the
-integer tag or a guard fails; `ADD`, `SUB` and `NEG` check the result against the
+integer tag, or the operator is the interpreter's own (`gltang_vm_op_binary`, the function its
+operator calls for operands that are not small integers) called from compiled code, where natives
+can be called, and a guard exit where they cannot. So a string, null, a boolean, a boxed integer, a
+float word or an error on either side of `== != < <= > >= - * / %`, a zero divisor, `SMALL_MIN / -1`
+and a result outside the small range are the interpreter's value or error with no exit (`+` since
+spec-template-compiled story 3, the others since); unary minus and the integer guards below are still
+guard exits there; `ADD`, `SUB` and `NEG` check the result against the
 small-integer range; `MUL` needs both untagged operands inside -2^29..2^29-1 so
 the product cannot leave the range; `DIV` guards a zero divisor, the verifier's
 minimum-over-minus-one pair and the quotient's range (`SMALL_MIN / -1` is 2^59, one
 past it), and `MOD` guards a zero divisor; the operand of `NOT`, the jumps, `AND` and `OR`
 must be a boolean. An operation with a statically raw operand is a float operation
 (below). Everything else (the `SET_*`, `ADOPT`, `ARRAY`, `MAP`, `ITER_*`, a `CAST` to bool or to
-string, a `USE` that is not a library load, a constant that is neither a small integer, a float nor a
-string, and every library or value call where natives cannot be called) is an unconditional exit at
+string, a `USE` that is not a library load, and every library or value call, constant or operator
+helper where natives cannot be called) is an unconditional exit at
 that operation. A tagged value is computed on through `GRJIT_OP_BITCAST`
 (a `REF` reinterpreted as an `I64`, shifted, added, tagged and reinterpreted back).
 
@@ -3826,7 +3838,9 @@ over small integers. The rules:
   the frame state of every guard exit still names the operands as the interpreter's frame holds
   them (a raw operand is `RAW`/`F64` there and a rebuild boxes it once). A guard is tested before
   the operation's fuel is added, like the integer operations.
-- *What the interpreter turns into an error or an allocation is a guard.* A float `/` has the
+- *What the interpreter turns into an error or an allocation is a guard.* (Of two value words, the
+  integer guards below branch to the interpreter's operator where natives can be called, so they
+  exit only where they cannot; a raw operand cannot be passed to it, so its guards always exit.) A float `/` has the
   guard `y != 0.0` on the converted divisor (either zero; a NaN divisor is not zero, because `NE`
   is true for one); integer `/` and `%` guard a zero divisor, `/` also writes the verifier's pair
   (dividend is not the minimum or divisor is not -1; it cannot fire for a small integer, and is a
@@ -3940,10 +3954,11 @@ step is the helper. The sentinels are words with the value tag `1111`, which no 
 (`iter_error_target`), so the error is the loop's value as it is in the interpreter.
 
 *Calls and stores.* A `CALL` whose callee the declarations do not name (k < 0) is tested when it runs
-(`gltang_jit_value_callable`): an instance or a resumable native goes through the value-call thunk (an
-instance's `call`, or the native as the interpreter calls it, each with the suspend mode, so a request is a
-leave before the call), and anything else is the exit it was. So a resumable native's `CALL` is no longer an
-exit. `SET_INDEX` and `SET_ATTR` are compiled for an instance and remain the counted exit for any other
+(`gltang_jit_value_callable`): an instance or a native value goes through the value-call thunk (an
+instance's `call`, or the native as the interpreter calls it; an instance and a resumable native with the
+suspend mode, so a request is a leave before the call, and a native that is not resumable as a library
+native is entered), and anything else is the exit it was. So a native's `CALL` is no longer an exit,
+including the bound native an attribute answers for a method (`account.can("edit")`). `SET_INDEX` and `SET_ATTR` are compiled for an instance and remain the counted exit for any other
 container; a store into an array or map literal (the container's producer is an `ARRAY` or `MAP`
 instruction, `store_into_literal`) is the unconditional exit, which also ends the walk, so what follows is not
 compiled and the static decline does not take a function that starts with one. (The other suites' top level
@@ -3978,7 +3993,9 @@ store into a literal tested for an instance (405); an instance's call that is an
 loses the compound assignment (407); a decline judged with `%` beside a raw float read as compiled, so a
 function that leaves at every call is compiled (410). 169 and 176 (every operand to the helper, and only the left one
 tested), 332 (a resumable member taken as a library native, whose request then runs nested) and 350 and 351
-(a print and a cast of an instance with no suspend mode) were retargeted to the new code.
+(a print and a cast of an instance with no suspend mode) were retargeted to the new code. Since every binary
+operator past its inline path and every native value's `CALL` are made from compiled code, 411 (a native that
+is not resumable, called as a value, an exit again) and 412 (a comparison with no slow path) gate them.
 
 ### Why this and not something else
 
