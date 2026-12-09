@@ -516,6 +516,7 @@
 #define gltang_type_table_hash GHOTIIO_LANG_TANG(gltang_type_table_hash)
 #define gltang_type_same GHOTIIO_LANG_TANG(gltang_type_same)
 #define gltang_execution_attach_types GHOTIIO_LANG_TANG(gltang_execution_attach_types)
+#define gltang_call_find_type GHOTIIO_LANG_TANG(gltang_call_find_type)
 #define gltang_snapshot_refused_type GHOTIIO_LANG_TANG(gltang_snapshot_refused_type)
 #define gltang_snapshot_refused_type_name GHOTIIO_LANG_TANG(gltang_snapshot_refused_type_name)
 #define gltang_snapshot_write GHOTIIO_LANG_TANG(gltang_snapshot_write)

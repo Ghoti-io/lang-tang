@@ -258,7 +258,6 @@ static bool float_constant(const Ctx * c, uint32_t index, int64_t * bits) {
   return true;
 }
 
-static bool use_load_ok(const Ctx * c, uint32_t constant);
 
 /** A string constant, as `PRINT_CONST` names one: its block is what the interpreter prints. */
 static bool string_constant(const Ctx * c, uint32_t index) {
@@ -361,8 +360,14 @@ static bool inline_op(const Ctx * c, GLTANG_Opcode op, uint32_t a) {
       // To bool and to string (story 4) are calls of the interpreter's cast, through the table.
       return a == GLTANG_CAST_TYPE_INTEGER || (a == GLTANG_CAST_TYPE_FLOAT && !c->raw_off)
           || ((a == GLTANG_CAST_TYPE_BOOLEAN || a == GLTANG_CAST_TYPE_STRING) && c->natives_on);
+    // `use` is the interpreter's resolve called from compiled code (emit_use) for every member a
+    // path can reach: a native or a library, and a constant, a factory, a handle factory, a value
+    // factory, a described value, a template or a built-in, which the resolve makes or calls as the
+    // interpreter's `USE` does. A factory's host code runs inside the call, a GC point with a status
+    // for an unwind like any native's, so a page that binds its variables with factories stays in
+    // compiled code past its `use`.
     case GLTANG_OP_USE:
-      return c->natives_on && use_load_ok(c, a);
+      return c->natives_on;
     // The output operations are calls of the interpreter's own functions: the two
     // prints through the native table (so only where natives can be called), each after
     // its fast path (story 4d, emit_print), the clearing of the statement result as a call
@@ -912,10 +917,13 @@ static const GLTANG_LibraryMember * path_member(const Ctx * c, uint32_t constant
   }
   const char * dot = memchr(text, '.', length);
   size_t first = dot ? (size_t)(dot - text) : length;
-  const GLTANG_Library * layers[3] = {c->exec->libraries, c->program->libraries, gltang_library_builtins()};
+  // The layers gltang_vm_resolve searches, in its order: the language layer shadows a built-in.
+  const GLTANG_Library * layers[4] = {c->exec->libraries, c->program->libraries, c->exec->language, gltang_library_builtins()};
   const GLTANG_LibraryMember * member = NULL;
-  for (size_t i = 0; i < 3 && !member; ++i) {
-    member = gltang_library_find(layers[i], text, first);
+  for (size_t i = 0; i < 4 && !member; ++i) {
+    if (layers[i]) {
+      member = gltang_library_find(layers[i], text, first);
+    }
   }
   size_t at = first;
   while (member && at < length) {
@@ -967,9 +975,6 @@ static bool loadable(const GLTANG_LibraryMember * member) {
   return member && (member->kind == GLTANG_MEMBER_NATIVE || member->kind == GLTANG_MEMBER_LIBRARY);
 }
 
-static bool use_load_ok(const Ctx * c, uint32_t constant) {
-  return loadable(path_member(c, constant));
-}
 
 /** The host function a `CALL n` calls, given the instruction that produced its callee, or NULL: a library native, not a resumable one. */
 static const GLTANG_LibraryMember * resolve_native(const Ctx * c, uint32_t producer, uint32_t n) {
@@ -1247,7 +1252,7 @@ static GLTANG_Result analyse_once(Ctx * c) {
         break;                   // an unconditional, designed exit: the interpreter makes the boxed integer or the error
       }
       else if (!inline_op(c, op, a)) {
-        if (op == GLTANG_OP_USE && !c->natives_on && use_load_ok(c, a)) {
+        if (op == GLTANG_OP_USE && !c->natives_on) {
           c->declined[i] = true;
         }
         c->end_kind[i] = END_REAL;

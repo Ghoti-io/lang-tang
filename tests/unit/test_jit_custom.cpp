@@ -588,6 +588,101 @@ TEST(JitCustom, EveryOperationOnAnInstanceIsMadeFromCompiledCodeWithTheInterpret
 }
 
 // ---------------------------------------------------------------------------
+// A `use` of a member a factory makes
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// bank.me: a handle factory answering an instance (a host binding an account to a page).
+bool make_me(GLTANG_NativeCall * call, void * user) {
+  GLTANG_Handle h;
+  NumBytes b = {4.0, 0};
+  if (gltang_handle_make_custom(call, num_of(user)->num, &h) != GLTANG_OK || gltang_handle_custom_write_bytes(call, h, 0, &b, sizeof(b)) != GLTANG_OK) {
+    return false;
+  }
+  gltang_call_return_handle(call, h);
+  return true;
+}
+
+/// A scenario whose library `bank` holds a member of every kind a factory or a description makes.
+Scenario bank_scenario(Num & n, const std::string & body) {
+  Scenario sc = scenario(n, body);
+  auto inner = sc.before;
+  sc.before = [&n, inner](Context & context) {
+    inner(context);
+    GLTANG_Library * bank = nullptr;
+    ASSERT_EQ(gltang_library_create("bank", &bank), GLTANG_OK);
+    ASSERT_EQ(gltang_library_add_handle_factory(bank, "me", make_me, &n), GLTANG_OK);
+    ASSERT_EQ(gltang_library_add_factory(bank, "limit", [](void *, GLTANG_HostValue * out) {
+                out->kind = GLTANG_HOST_INTEGER;
+                out->integer = 3;
+                return true;
+              }, nullptr), GLTANG_OK);
+    ASSERT_EQ(gltang_library_add_factory(bank, "gone", [](void *, GLTANG_HostValue *) { return false; }, nullptr), GLTANG_OK);
+    ASSERT_EQ(gltang_library_add_value_factory(bank, "cfg", [](void *, GLTANG_ValueDescription * out) {
+                GLTANG_ValueRef array = {0, 0};
+                GLTANG_ValueRef seven = {0, 0};
+                return gltang_value_array(out, &array) == GLTANG_OK && gltang_value_integer(out, 7, &seven) == GLTANG_OK
+                    && gltang_value_array_push(out, array, seven) == GLTANG_OK && gltang_value_set_root(out, array) == GLTANG_OK;
+              }, nullptr), GLTANG_OK);
+    GLTANG_ValueDescription * fixed = nullptr;
+    ASSERT_EQ(gltang_value_description_create(nullptr, &fixed), GLTANG_OK);
+    GLTANG_ValueRef eleven = {0, 0};
+    ASSERT_EQ(gltang_value_integer(fixed, 11, &eleven), GLTANG_OK);
+    ASSERT_EQ(gltang_value_set_root(fixed, eleven), GLTANG_OK);
+    ASSERT_EQ(gltang_library_add_value(bank, "fixed", fixed), GLTANG_OK);
+    gltang_value_description_release(fixed);
+    ASSERT_EQ(gltang_library_add_integer(bank, "rate", 2), GLTANG_OK);
+    ASSERT_EQ(gltang_library_add_library(context.library(), bank), GLTANG_OK);
+    gltang_library_release(bank);
+  };
+  return sc;
+}
+
+}  // namespace
+
+TEST(JitCustom, AUseOfAFactoryMemberIsMadeFromCompiledCodeAndWhatFollowsStaysCompiled) {
+  GLTANG_REQUIRE_JIT_BACKEND();
+  Num n;
+  // A page's shape: its variables bound with `use` inside the function, from a handle factory (an
+  // instance), a scalar factory, one that answers "not available", a value factory, a described
+  // value and a constant, then operations on the instance. Before, the first `use` of a factory
+  // member left compiled code and every operation after it ran interpreted.
+  const char * body =
+      "function show(k) { use bank.me as account; use bank.limit as lim; use bank.gone as g; use bank.cfg as cfg; use bank.fixed as fx; "
+      "use bank.rate as r; use bank as b; s = 0; i = 0; while (i < k) { s = s + (account + lim) + cfg[0] + fx + r + b.limit; i += 1; } "
+      "return [s as string, g, account.v as string]; } "
+      "[show(5), show(3)];";
+  Scenario sc = bank_scenario(n, body);
+  Outcome plain, jit;
+  jt::expect_same(sc, &plain, &jit);
+  EXPECT_EQ(plain.result.find("rror"), std::string::npos) << plain.result;
+  EXPECT_GT(jit.stats.functions_compiled, 0u);
+  EXPECT_GT(jit.stats.custom_calls, 0u) << "the instance's operations were made from compiled code";
+  EXPECT_EQ(jit.stats.deopts, 0u) << "no `use` of a member and no operation after it left compiled code";
+  EXPECT_EQ(jit.stats.exits_counted, 0u);
+  EXPECT_EQ(jit.stats.native_status_deopts, 0u);
+  // Twelve `use` statements in compiled code (six per call of show; the top level's `use t` runs before anything compiles).
+  EXPECT_GE(jit.stats.member_loads, 12u);
+  // The same under the collector forced at every allocation: a factory's value made in compiled code is reachable.
+  sc.torture = 1;
+  Outcome tplain, tjit;
+  jt::expect_same(sc, &tplain, &tjit);
+  EXPECT_EQ(tplain.result, plain.result);
+  EXPECT_EQ(tjit.stats.deopts, 0u);
+}
+
+TEST(JitCustom, AUseOfAFactoryMemberIsTheExitItWasWhereNativesCannotBeCalled) {
+  GLTANG_REQUIRE_JIT_BACKEND();
+  Num n;
+  Scenario sc = bank_scenario(n, "function show() { use bank.me as account; use bank.limit as lim; return (account + lim) as string; } [show(), show()];");
+  sc.natives_off = true;
+  Outcome plain, jit;
+  jt::expect_same(sc, &plain, &jit);
+  EXPECT_GT(jit.stats.native_sites_unsupported, 0u) << "the site is counted as one natives would have compiled";
+}
+
+// ---------------------------------------------------------------------------
 // The inline cache
 // ---------------------------------------------------------------------------
 

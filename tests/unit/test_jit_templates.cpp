@@ -282,8 +282,10 @@ TEST(JitTemplates, ALargePrintPollsAsOftenChargesTheSameFuelAndAScopeThatRunsOut
     EXPECT_GE(paced[1], 1u);
     EXPECT_EQ(jit.raw, "[]") << "the scope ran out inside the text, which was rolled back";
     EXPECT_NE(jit.errors.find(std::to_string((int)GLTANG_ERROR_HOW_SCOPE_LIMIT) + ":"), std::string::npos) << jit.errors;
-    // The template's one compiled operation that ran is its long text, and the unwind came out of it.
-    EXPECT_EQ(jit.stats.output_calls, 1u);
+    // Two compiled outputs ran: the top level's `print("[")` (its `use big` is made in compiled code,
+    // so the top level no longer leaves before it) and the template's long text, and the unwind came
+    // out of the second.
+    EXPECT_EQ(jit.stats.output_calls, 2u);
     EXPECT_EQ(jit.stats.native_status_unwinds, 1u) << "the unwind left compiled code from inside the print";
     EXPECT_EQ(jit.stats.native_status_deopts, 0u);
   }

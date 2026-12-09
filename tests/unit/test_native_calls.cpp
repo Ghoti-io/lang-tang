@@ -680,21 +680,28 @@ TEST(NativeCalls, AContextPausedBetweenLibraryCallsAndInsideAResumableNativeResu
   EXPECT_EQ(context.jit_stats().functions_discarded, 0u);
 }
 
-TEST(NativeCalls, ALoadOfANameNothingProvidesIsAnExitAfterTheLoadsBeforeItAreCompiled) {
+TEST(NativeCalls, ALoadOfANameNothingProvidesIsNullMadeInCompiledCode) {
   GLTANG_REQUIRE_JIT_BACKEND();
-  // `use math` and `use random` are compiled loads (two a run); `use nothing_provides_this`
-  // is null, which compiled code does not make: it leaves by an exit and the interpreter
-  // goes on, so each run has a deopt, no library call is made, and the program's
-  // result and errors are the interpreter's.
-  Scenario sc = native_scenario(
-      "function run() { use math; use random; use nothing_provides_this; s = 0; i = 0; while (i < 5) { s = s + inc2(i); i = i + 1; } return s; }\n"
-      "function inc2(x) { return x + 1; }\n"
-      "print(run() as string); print(run() as string);\n");
-  Outcome plain, jit;
-  expect_same(sc, &plain, &jit);
-  EXPECT_EQ(jit.stats.member_loads, 4u) << "two compiled loads in each of the two runs";
+  // `use math`, `use random` and `use nothing_provides_this` are all the interpreter's resolve
+  // called from compiled code: the missing name is null there as in the interpreter. The same
+  // program without that `use` is the control: the missing name's load adds one compiled load per
+  // run and not one exit, no library call is made, and the program's result and errors are the
+  // interpreter's.
+  auto program = [](bool with_missing) {
+    return std::string("function run() { use math; use random; ") + (with_missing ? "use nothing_provides_this; " : "")
+        + "s = 0; i = 0; while (i < 5) { s = s + inc2(i); i = i + 1; } return s; }\n"
+          "function inc2(x) { return x + 1; }\n"
+          "print(run() as string); print(run() as string);\n";
+  };
+  Outcome plain, jit, control_plain, control_jit;
+  expect_same(native_scenario(program(true)), &plain, &jit);
+  expect_same(native_scenario(program(false)), &control_plain, &control_jit);
+  EXPECT_EQ(plain.raw, control_plain.raw);
+  EXPECT_EQ(jit.stats.member_loads, 6u) << "three compiled loads in each of the two runs";
+  EXPECT_EQ(control_jit.stats.member_loads, 4u);
   EXPECT_EQ(jit.stats.native_calls, 0u);
-  EXPECT_GE(jit.stats.deopts, 2u) << "the load of the missing name is an exit in each run";
+  EXPECT_EQ(jit.stats.deopts, control_jit.stats.deopts) << "the load of the missing name is no exit";
+  EXPECT_EQ(jit.stats.exits_counted, control_jit.stats.exits_counted);
   EXPECT_EQ(jit.stats.native_status_unwinds, 0u);
 }
 

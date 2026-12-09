@@ -818,11 +818,14 @@ two new member kinds (`GLTANG_MEMBER_VALUE`, `GLTANG_MEMBER_VALUE_FACTORY`) and
 `ATTR`, and the JIT's member-load thunks) stores what it returns before the next
 GC point, and already treated it as allocating, since a library string is made
 there; `call_result` runs while the native's activation record is still open and
-its arguments pinned. The JIT does not compile a reach of a described member:
-`loadable` and `static_member` accept natives and libraries only, so a function
-that reaches one leaves compiled code at the `use` and the interpreter makes the
-value (tested with every function compiled at its first poll, for a member by
-name, by a path through a library and for a factory). A path through a described
+its arguments pinned. Compiled code makes a `use` of any member, a described one
+included, by calling `gltang_vm_resolve` itself (the `use` thunk), so a function
+that reaches one stays in compiled code and the value is the interpreter's; a
+`.name` of a library reaches it through the attribute thunk the same way.
+`loadable` and `static_member`, which accept natives and libraries only, decide
+only which call sites can be compiled as a call of a known native (tested with
+every function compiled at its first poll, for a member by name, by a path
+through a library and for a factory). A path through a described
 value (`use cfg.a.b`) materializes the whole member and reads the attributes of
 the copy, as a library member is read; the benchmark measures a path read so that
 a cost shows if it is one.
@@ -904,8 +907,13 @@ execution owns (112) and the native reads its bound value with
 object with no arguments and answer by handle, so a factory can answer a
 container, a native or a library, and `use pages.recent as r` works for a
 library a factory made. Returning false is "not available" and binds null, as for
-the scalar factory. The JIT does not compile a reach of the new member kind (as
-for a described value), and a native is called as before.
+the scalar factory. Compiled code makes a `use` of a factory member as it makes any
+other, through the `use` thunk, which runs the factory as the interpreter does (a
+GC point with a status for an unwind, like a native's call), so a page that binds
+its variables with factories stays compiled past its `use` statements and runs
+the operations on what they made from compiled code; a native is called as
+before. A callback that makes an instance of a type it did not register finds
+the type among the execution's attached registries with `gltang_call_find_type`.
 
 **Persistent handles** (`gltang_handle_promote`) are a table of the execution's,
 reported to the collector as roots (104, and 117 for a copy shown instead of the

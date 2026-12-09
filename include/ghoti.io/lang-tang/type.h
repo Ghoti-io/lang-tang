@@ -860,6 +860,27 @@ GLTANG_API GLTANG_Result gltang_execution_attach_types(
     GLTANG_Execution * execution, GLTANG_TypeRegistry * registry);
 
 /**
+ * @brief The type of a name and version among the registries attached to the
+ *   execution that is running this call, or NULL.
+ *
+ * A callback that makes an instance of a type it did not register itself (a
+ * module that supplies types by name, for example) finds the type here rather
+ * than through state of its own. Attaching refuses two types of one name and
+ * version that differ, so the answer does not depend on the order registries
+ * were attached in. The answer stays valid while the execution lives, since an
+ * attached registry is retained until then.
+ *
+ * @no_gc
+ * @param call The call object.
+ * @param name The type's name, NUL-terminated.
+ * @param version The type's version.
+ * @return The type; NULL for a NULL argument or a name and version no attached
+ *   registry holds.
+ */
+GLTANG_API const GLTANG_Type * gltang_call_find_type(
+    const GLTANG_NativeCall * call, const char * name, uint32_t version);
+
+/**
  * @brief The type that made the last ::gltang_snapshot_take of this
  *   execution refuse, or NULL.
  *

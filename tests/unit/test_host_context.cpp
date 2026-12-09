@@ -302,6 +302,74 @@ TEST(CallContext, AnOperationOfAHostTypeFindsItToo) {
   gltang_type_registry_release(registry);
 }
 
+TEST(CallContext, ACallbackFindsATypeByNameAndVersionAmongTheAttachedRegistries) {
+  // Two registries attached; a native that registered neither finds each type by its name and
+  // version, and makes an instance of it.
+  GLTANG_TypeRegistry * first = nullptr;
+  GLTANG_TypeRegistry * second = nullptr;
+  ASSERT_EQ(gltang_type_registry_create(&first), GLTANG_OK);
+  ASSERT_EQ(gltang_type_registry_create(&second), GLTANG_OK);
+  GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
+  d.name = "account";
+  d.version = 2;
+  d.thread_safe = true;
+  const GLTANG_Type * account = nullptr;
+  ASSERT_EQ(gltang_type_registry_add(first, &d, &account), GLTANG_OK);
+  d.name = "page";
+  d.version = 0;
+  const GLTANG_Type * page = nullptr;
+  ASSERT_EQ(gltang_type_registry_add(second, &d, &page), GLTANG_OK);
+  struct Found {
+    const GLTANG_Type * account = nullptr, * page = nullptr, * wrong_version = nullptr, * unknown = nullptr, * null_name = nullptr;
+    bool made = false;
+  } found;
+  Hook hook = [&](GLTANG_NativeCall * call) {
+    found.account = gltang_call_find_type(call, "account", 2);
+    found.page = gltang_call_find_type(call, "page", 0);
+    found.wrong_version = gltang_call_find_type(call, "account", 1);
+    found.unknown = gltang_call_find_type(call, "ledger", 0);
+    found.null_name = gltang_call_find_type(call, nullptr, 0);
+    GLTANG_Handle h;
+    found.made = found.account && gltang_handle_make_custom(call, found.account, &h) == GLTANG_OK;
+    if (found.made) {
+      gltang_call_return_handle(call, h);
+    }
+    return found.made;
+  };
+  Compiled compiled("use f; f();");
+  ASSERT_TRUE(compiled.ok()) << compiled.error.message;
+  Context context(compiled.program);
+  ASSERT_TRUE(context.ok());
+  add(context, "f", hook);
+  ASSERT_EQ(gltang_execution_attach_types(context.execution, first), GLTANG_OK);
+  ASSERT_EQ(gltang_execution_attach_types(context.execution, second), GLTANG_OK);
+  ASSERT_TRUE(context.execute());
+  EXPECT_EQ(found.account, account);
+  EXPECT_EQ(found.page, page);
+  EXPECT_EQ(found.wrong_version, nullptr);
+  EXPECT_EQ(found.unknown, nullptr);
+  EXPECT_EQ(found.null_name, nullptr);
+  EXPECT_TRUE(found.made);
+  EXPECT_EQ(gltang_execution_result_kind(context.execution), GLTANG_KIND_CUSTOM);
+  EXPECT_EQ(gltang_call_find_type(nullptr, "account", 2), nullptr);
+  gltang_type_registry_release(first);
+  gltang_type_registry_release(second);
+}
+
+TEST(CallContext, AnExecutionWithNoRegistryFindsNoType) {
+  const GLTANG_Type * seen = reinterpret_cast<const GLTANG_Type *>(&seen);
+  Hook hook = [&](GLTANG_NativeCall * call) {
+    seen = gltang_call_find_type(call, "account", 0);
+    gltang_call_return_null(call);
+    return true;
+  };
+  Compiled compiled("use f; f(); 1;");
+  Context context(compiled.program);
+  add(context, "f", hook);
+  ASSERT_TRUE(context.execute());
+  EXPECT_EQ(seen, nullptr);
+}
+
 TEST(CallContext, TheExecutionNamesTangsEngineInItsContext) {
   Compiled compiled("1;");
   Context context(compiled.program);

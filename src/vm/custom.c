@@ -343,6 +343,10 @@ static const GLTANG_Type * attached_type(const GLTANG_Execution * exec, const ch
   return NULL;
 }
 
+const GLTANG_Type * gltang_call_find_type(const GLTANG_NativeCall * call, const char * name, uint32_t version) {
+  return call && name ? attached_type(call->exec, name, version) : NULL;
+}
+
 /** A type's name, version and table hash, as an image records them. */
 typedef struct ImageType {
   uint32_t version;
