@@ -565,6 +565,56 @@ static GLTANG_Status render_custom(GLTANG_Sink * sink, GLTANG_Value v, GLTANG_Re
   return st;
 }
 
+/** The most of a type's `inspect` text a debugger is shown. */
+#define GLTANG_INSPECT_MAX 1024u
+
+/**
+ * A debugger's view of an instance: its type's name, then the text of the type's `inspect` over the raw bytes, or its
+ * slots as elements (a weak slot as its target, null once cleared). Plain C: no host callback, no allocation.
+ */
+static GLTANG_Status render_inspected(GLTANG_Sink * sink, GLTANG_Value v, int depth, bool * too_deep) {
+  GLTANG_CustomObject * custom = gltang_vm_custom(v);
+  const GLTANG_Type * type = custom->type;
+  const GLTANG_TypeDescriptor * d = &type->descriptor;
+  GLTANG_Status st = text(sink, "Custom: ");
+  if (st == GLTANG_ST_OK) {
+    st = text(sink, type->name);
+  }
+  if (st != GLTANG_ST_OK) {
+    return st;
+  }
+  if (d->inspect) {
+    char local[GLTANG_INSPECT_MAX + 1u];
+    local[0] = '\0';
+    size_t n = d->inspect(d->user, gltang_custom_bytes(custom), d->byte_count, local, sizeof local);
+    // As snprintf: what was written is at most the buffer, and it stops at the first NUL whatever the answer says.
+    n = n < GLTANG_INSPECT_MAX ? n : GLTANG_INSPECT_MAX;
+    local[GLTANG_INSPECT_MAX] = '\0';
+    const char * nul = memchr(local, '\0', n);
+    n = nul ? (size_t)(nul - local) : n;
+    st = text(sink, " ");
+    return st == GLTANG_ST_OK ? gltang_sink_text(sink, local, n, GLTANG_UNICODE_STRING_TYPE_TRUSTED) : st;
+  }
+  if (depth >= GLTANG_MAX_VALUE_DEPTH) {
+    *too_deep = true;
+    return GLTANG_ST_OK;
+  }
+  st = text(sink, " [");
+  for (uint32_t i = 0; st == GLTANG_ST_OK && !*too_deep && !sink_full(sink) && i < custom->slot_count; ++i) {
+    if (i) {
+      st = text(sink, ", ");
+    }
+    GLTANG_Value slot = custom->slots[i];
+    if (gltang_type_weak_slot(type, i)) {
+      slot = slot ? ((const GLTANG_WeakCell *)gltang_object(slot))->target : GLTANG_V_NULL;
+    }
+    if (st == GLTANG_ST_OK) {
+      st = gltang_vm_render(sink, slot, GLTANG_RENDER_ELEMENT, depth + 1, too_deep);
+    }
+  }
+  return st == GLTANG_ST_OK ? text(sink, "]") : st;
+}
+
 GLTANG_Status gltang_vm_render(GLTANG_Sink * sink, GLTANG_Value v, GLTANG_RenderMode mode, int depth, bool * too_deep) {
   switch (gltang_vm_kind(v)) {
     case GLTANG_KIND_NULL:
@@ -659,6 +709,9 @@ GLTANG_Status gltang_vm_render(GLTANG_Sink * sink, GLTANG_Value v, GLTANG_Render
     case GLTANG_KIND_RNG:
       return mode == GLTANG_RENDER_PRINT ? GLTANG_ST_OK : text(sink, "RNG");
     case GLTANG_KIND_CUSTOM: {
+      if (sink->inspector) {
+        return render_inspected(sink, v, depth, too_deep);
+      }
       // The type's own text, where a callback may run: a print or a to-string, not an inspector's
       // buffer (a debugger asks a paused program what a value is and must not run a host).
       if (sink->exec && sink->mode != GLTANG_SINK_BUFFER) {

@@ -71,6 +71,9 @@ uint64_t gltang_vm_test_pending_depth(const GLTANG_Execution * execution);
 /** Requests that were run as a nested activation (a site inside a C loop), and requests that suspended (a pending record). */
 void gltang_vm_test_request_counts(const GLTANG_Execution * execution, uint64_t * nested, uint64_t * suspended);
 
+/** Sets the flag a callback's request leaves for the run loop (the take refuses while it is set). */
+void gltang_vm_test_set_request_made(GLTANG_Execution * execution, bool made);
+
 /** How many times a type's `copy` was called while an instruction ran again to continue a pending record (design.md, "Value types": none). */
 uint64_t gltang_vm_test_replayed_copies(const GLTANG_Execution * execution);
 

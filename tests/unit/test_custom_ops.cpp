@@ -799,9 +799,16 @@ TEST(TypeOps, TheNewMembersAreAtTheEndInTheDocumentedOrderAndTheMinimumSizeDidNo
   EXPECT_LT(offsetof(D, copy), offsetof(D, finalizer));
   EXPECT_LT(offsetof(D, finalizer), offsetof(D, weak_slots));
   EXPECT_LT(offsetof(D, weak_slots), offsetof(D, weak_slot_count));
-  EXPECT_EQ(offsetof(D, weak_slot_count) + sizeof(size_t), sizeof(D));
+  // Snapshots and the debugger (story 8), after the collector model's.
+  EXPECT_LT(offsetof(D, weak_slot_count), offsetof(D, snapshot));
+  EXPECT_LT(offsetof(D, snapshot), offsetof(D, restore));
+  EXPECT_LT(offsetof(D, restore), offsetof(D, inspect));
+  EXPECT_EQ(offsetof(D, inspect) + sizeof(GLTANG_TypeInspectFn), sizeof(D));
   D d = GLTANG_TYPE_DESCRIPTOR_INIT;
   EXPECT_EQ(d.size, sizeof(D));
+  EXPECT_EQ(d.snapshot, nullptr);
+  EXPECT_EQ(d.restore, nullptr);
+  EXPECT_EQ(d.inspect, nullptr);
   EXPECT_EQ(d.iterator_begin, nullptr);
   EXPECT_EQ(d.to_string, nullptr);
   EXPECT_EQ(GLTANG_OP_DONE, 3) << "appended to the status enum: the three before it keep their numbers";

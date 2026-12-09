@@ -1,0 +1,15 @@
+# 394 snapshot drops the delivery frame
+# defect: the frame whose return delivers a pending record's value is not in the snapshot
+# caught by: testCustom_reentry (the restore-at-every-pause tests)
+#
+--- a/src/vm/snapshot.c
++++ b/src/vm/snapshot.c
+@@ -985,7 +985,7 @@
+   exec->errors_dropped = p.dropped;
+   exec->main_act.result_lost = p.result_lost != 0;
+   exec->generators = p.generators;
+-  exec->deliver_frame = (size_t)p.deliver_frame;
++  exec->deliver_frame = 0;
+   exec->current_function = (uint32_t)p.current_function;
+   exec->current_offset = (uint32_t)p.current_offset;
+   exec->state = (GLTANG_ExecutionState)p.state;

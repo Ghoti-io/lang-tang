@@ -563,7 +563,7 @@ typedef struct GLTANG_HandleState {
   GLTANG_TypeRegistry ** registries;      ///< Attached type registries (custom.c), retained; released at destroy.
   size_t registry_count;
   size_t registry_capacity;
-  const GLTANG_Type * snapshot_refused;   ///< The type that made the last snapshot take refuse, or NULL.
+  const GLTANG_Type * snapshot_refused;   ///< The source type that made the last snapshot take refuse, or NULL (a restore names by name only: execution.snapshot_refused_name).
   uint64_t context_serial;                ///< What a registry of thread-unsafe types is bound by (custom.c); 0 until the first attach.
   GLTANG_Value render_failure;            ///< The error a render stopped with (GLTANG_ST_ERROR); read at once, never held across a collection.
   GLTANG_GuestRequest request;            ///< The request the callback running has made, read at once when it returns (custom.c, libvalue.c).
@@ -629,6 +629,8 @@ struct GLTANG_Execution {
   GLTANG_OutputSinkFn sink;     ///< Output delivered as prints finish, or NULL.
   void * sink_user;
   size_t sink_delivered;        ///< Bytes of the main output already given to the sink.
+  char * snapshot_refused_name; ///< The type the last take or restore refused for, or NULL: what gltang_snapshot_refused_type_name answers. Allocated at the refusal (a pointer, not a buffer: the execution stays inside the allocator's per-thread cache size), freed at the next take or restore and at destroy.
+  uint32_t snapshot_refused_version;
   uint64_t generators;          ///< Generators this execution has made: the next one takes draw `1 + generators` of the context's seed (draw 0 is the engine's hash seed). In a snapshot.
   const char * name;            ///< The main template's name, for the error list; NULL for the default.
   char * name_storage;          ///< Owns `name`.
@@ -1044,6 +1046,7 @@ typedef struct GLTANG_Sink {
   size_t segment_capacity;
   size_t pace_since;  ///< Bytes appended since the last runtime poll.
   size_t limit;       ///< Stop rendering containers past this many bytes; 0 for none.
+  bool inspector;     ///< A debugger's read: an instance shows its slots or its type's `inspect` text, and no host callback runs.
   // BUFFER
   char * buffer;
   size_t buffer_size;
@@ -1294,11 +1297,20 @@ size_t gltang_vm_pending_depth(const GLTANG_Execution * exec);
 void gltang_vm_pending_set_callee_frame(GLTANG_Execution * exec, size_t offset);
 /** @brief Hands the callee's value to the innermost record, and marks the operation as running again from it. */
 void gltang_vm_pending_deliver(GLTANG_Execution * exec, GLTANG_Value result);
-/** @brief The pending heap type's snapshot hook: refuses, naming the owner. */
+/** @brief The pending heap type's image hooks: the owner by name (a type, or a native's library path). */
 GRHEAP_Result gltang_vm_pending_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * writer);
+GRHEAP_Result gltang_vm_pending_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, void * user);
+/** @brief A native library member in an image, by its library path and name (snapshot.c). */
+GRHEAP_Result gltang_vm_image_put_member(const GLTANG_Execution * exec, const GLTANG_LibraryMember * member, GRHEAP_ImageWriter * w);
+GRHEAP_Result gltang_vm_image_get_member(const GLTANG_Execution * exec, GRHEAP_ImageReader * r, const GLTANG_LibraryMember ** out);
+/** @brief A host-defined type in an image, by name, version and table hash (custom.c); a refusal is recorded by name. */
+GRHEAP_Result gltang_vm_image_put_type(GLTANG_Execution * exec, const GLTANG_Type * type, GRHEAP_ImageWriter * w);
+GRHEAP_Result gltang_vm_image_get_type(GLTANG_Execution * exec, GRHEAP_ImageReader * r, const GLTANG_Type ** out);
 
 /** @brief The custom heap type's snapshot hook: refuses, and records the type (snapshot.c reads it). */
 GRHEAP_Result gltang_vm_custom_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * writer);
+GRHEAP_Result gltang_vm_custom_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, void * user);
+GRHEAP_Result gltang_vm_custom_final_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, void * user);
 
 // ---------------------------------------------------------------------------
 // The execution (execution.c) and the resolver (resolve.c)

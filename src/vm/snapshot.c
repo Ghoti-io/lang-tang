@@ -350,6 +350,14 @@ static GRHEAP_Result image_get_member(const GLTANG_Execution * exec, GRHEAP_Imag
   return GRHEAP_OK;
 }
 
+GRHEAP_Result gltang_vm_image_put_member(const GLTANG_Execution * exec, const GLTANG_LibraryMember * member, GRHEAP_ImageWriter * w) {
+  return exec ? image_put_member(exec, member, w) : GRHEAP_ERR_INVALID;
+}
+
+GRHEAP_Result gltang_vm_image_get_member(const GLTANG_Execution * exec, GRHEAP_ImageReader * r, const GLTANG_LibraryMember ** out) {
+  return exec ? image_get_member(exec, r, GLTANG_MEMBER_NATIVE, false, out) : GRHEAP_ERR_INVALID;
+}
+
 GRHEAP_Result gltang_vm_library_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * w) {
   const GLTANG_Execution * exec = gltang_vm_execution_of(context);
   GLTANG_LibraryObject * object = payload;
@@ -470,6 +478,7 @@ static const GRHEAP_Type * resolve_type(void * user, const char * name) {
     &gltang_type_integer, &gltang_type_float, &gltang_type_string, &gltang_type_array,
     &gltang_type_array_store, &gltang_type_map, &gltang_type_map_store, &gltang_type_error,
     &gltang_type_library, &gltang_type_native, &gltang_type_template, &gltang_type_rng,
+    &gltang_type_custom, &gltang_type_custom_final, &gltang_type_weak_cell, &gltang_type_pending,
   };
   for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
     if (!strcmp(types[i]->name, name)) {
@@ -498,7 +507,7 @@ GRCORE_Result gltang_vm_exec_snapshot(GRCORE_Context * context, void * value, GR
   uint64_t head[] = {
     exec->state, gltang_program_identity(main), main->function_count, main->constant_count, main->global_count,
     exec->root_count, exec->temp_count, exec->current_function, exec->current_offset, exec->main_act.result_lost ? 1u : 0u,
-    exec->generators, exec->program_count - 1u,
+    exec->generators, exec->deliver_frame, exec->program_count - 1u,
   };
   for (size_t i = 0; r == GRCORE_OK && i < sizeof(head) / sizeof(head[0]); ++i) {
     r = grcore_snapshot_writer_u64(w, head[i]);
@@ -586,7 +595,7 @@ typedef struct ParsedError {
 
 typedef struct Parsed {
   uint64_t state, main_hash, function_count, constant_count, global_count;
-  uint64_t root_count, temp_count, current_function, current_offset, result_lost, generators;
+  uint64_t root_count, temp_count, current_function, current_offset, result_lost, generators, deliver_frame;
   size_t program_count;                    // the templates that have run
   const GLTANG_LibraryMember ** programs;  // their members, in this destination
   size_t out_length, out_committed, segment_count;
@@ -643,7 +652,7 @@ static GRCORE_Result parse(GLTANG_Execution * exec, GRCORE_SnapshotReader * r, P
     return GRCORE_ERR_CORRUPT;
   }
   uint64_t * fields[] = {&p->state, &p->main_hash, &p->function_count, &p->constant_count, &p->global_count,
-    &p->root_count, &p->temp_count, &p->current_function, &p->current_offset, &p->result_lost, &p->generators};
+    &p->root_count, &p->temp_count, &p->current_function, &p->current_offset, &p->result_lost, &p->generators, &p->deliver_frame};
   for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
     res = grcore_snapshot_reader_u64(r, fields[i]);
     if (res != GRCORE_OK) {
@@ -976,6 +985,7 @@ GRCORE_Result gltang_vm_exec_restore(GRCORE_Context * context, void * value, GRC
   exec->errors_dropped = p.dropped;
   exec->main_act.result_lost = p.result_lost != 0;
   exec->generators = p.generators;
+  exec->deliver_frame = (size_t)p.deliver_frame;
   exec->current_function = (uint32_t)p.current_function;
   exec->current_offset = (uint32_t)p.current_offset;
   exec->state = (GLTANG_ExecutionState)p.state;
@@ -1002,6 +1012,7 @@ GRCORE_Result gltang_vm_exec_settle(GRCORE_Context * context, void * value, void
   gltang_vm_errors_free(exec);
   exec->errors_dropped = 0;
   exec->generators = 0;
+  exec->deliver_frame = 0;
   for (size_t p = 1; p < exec->program_count; ++p) {
     gcu_allocator_free(a, exec->programs[p].constants);
     gltang_program_release(exec->programs[p].program);
@@ -1023,6 +1034,16 @@ GRCORE_Result gltang_vm_exec_settle(GRCORE_Context * context, void * value, void
 // The host's side
 // ---------------------------------------------------------------------------
 
+/** Forgets the type the last take or restore was refused for. */
+static void clear_refusal(GLTANG_Execution * execution) {
+  if (execution->handles) {
+    execution->handles->snapshot_refused = NULL;
+  }
+  gcu_allocator_free(execution->allocator, execution->snapshot_refused_name);
+  execution->snapshot_refused_name = NULL;
+  execution->snapshot_refused_version = 0;
+}
+
 static GLTANG_Result from_core(GRCORE_Result r) {
   switch (r) {
     case GRCORE_OK: return GLTANG_OK;
@@ -1036,31 +1057,27 @@ GLTANG_Result gltang_snapshot_take(GLTANG_Execution * execution, GLTANG_Snapshot
   if (!execution || !out_snapshot || execution->destroyed || execution->in_host) {
     return GLTANG_ERR_INVALID;
   }
-  // Every take that is not refused for a type clears the type a previous one named.
-  if (execution->handles) {
-    execution->handles->snapshot_refused = NULL;
-  }
+  // Every take that is not refused for a type clears the type a previous take or restore named.
+  clear_refusal(execution);
   // A persistent handle, a library a callback made into a value and a native it
-  // made at run time are the host's, and an image cannot name them (story 8 gives
-  // host values their hooks and the refusal their name).
+  // made at run time are the host's own pointers, with no name another process
+  // could resolve: an image refuses them (type.h, "Snapshots and the debugger").
   if (execution->handles && (execution->handles->persistent_live || execution->handles->held_library_count || execution->handles->owned_member_count)) {
     return GLTANG_ERR_UNSUPPORTED;
   }
-  if (execution->pending_top) {
-    // A pause with a guest call a host callback asked for open: the record names its owner by address,
-    // and an image cannot until story 8 gives host types and natives their by-name hooks (the heap
-    // type's hook, pending.c, refuses the same way). It names the type that asked, when there is one.
-    if (execution->handles) {
-      execution->handles->snapshot_refused = ((const GLTANG_PendingObject *)gltang_object(execution->pending_top))->type;
-    }
-    return GLTANG_ERR_UNSUPPORTED;
+  if (execution->run_base_pending || execution->request_made || execution->resume_active) {
+    // A pause is taken between instructions of the outermost run, with no request in flight and no instruction
+    // running again: a nested run cannot pause (a pause there is an unwind). Anything else is not a state an image
+    // describes.
+    return GLTANG_ERR_INVALID;
   }
   GRCORE_Snapshot * snapshot = NULL;
   GRCORE_Result r = grcore_context_snapshot(execution->context, NULL, &snapshot);
   if (r != GRCORE_OK) {
     // An instance of a host-defined type refused the image (its heap type's
-    // hook, custom.c), and named its type: story 8 gives types their hooks.
-    if (execution->handles && execution->handles->snapshot_refused) {
+    // hook, custom.c: raw bytes with no `snapshot`, or one that answered false),
+    // and named its type.
+    if (execution->snapshot_refused_name || (execution->handles && execution->handles->snapshot_refused)) {
       return GLTANG_ERR_UNSUPPORTED;
     }
     return from_core(r);
@@ -1071,6 +1088,16 @@ GLTANG_Result gltang_snapshot_take(GLTANG_Execution * execution, GLTANG_Snapshot
 
 const GLTANG_Type * gltang_snapshot_refused_type(const GLTANG_Execution * execution) {
   return execution && execution->handles ? execution->handles->snapshot_refused : NULL;
+}
+
+const char * gltang_snapshot_refused_type_name(const GLTANG_Execution * execution, uint32_t * out_version) {
+  if (!execution || !execution->snapshot_refused_name) {
+    return NULL;
+  }
+  if (out_version) {
+    *out_version = execution->snapshot_refused_version;
+  }
+  return execution->snapshot_refused_name;
 }
 
 /** What the restore asks the host for, by the name of the key asking. */
@@ -1091,6 +1118,7 @@ GLTANG_Result gltang_snapshot_restore(GLTANG_Execution * execution, const GLTANG
   if (!execution || !snapshot || execution->destroyed || execution->in_host || execution->state != GLTANG_EXECUTION_NEW) {
     return GLTANG_ERR_INVALID;
   }
+  clear_refusal(execution);
   RestoreEnv env = {execution, GRHEAP_RESTORE_ENV_INIT(resolve_type, execution)};
   GRCORE_RestoreEnv core = GRCORE_RESTORE_ENV_INIT(NULL, NULL, NULL, NULL, NULL);
   core.user = &env;

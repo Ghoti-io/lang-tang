@@ -4,9 +4,9 @@
 #
 --- a/src/vm/execution.c
 +++ b/src/vm/execution.c
-@@ -243,6 +243,14 @@
+@@ -244,6 +244,14 @@
    // Printed as an element would be, a few levels deep: a debugger shows a
-   // summary, not a megabyte.
+   // summary, not a megabyte. An instance shows its slots or its type's view.
    (void)gltang_vm_render(&sink, value, GLTANG_RENDER_ELEMENT, GLTANG_MAX_VALUE_DEPTH - 3, &too_deep);
 +  /* planted: when the heap has been collected by torture, a value slot's text
 +     gains a character, so the same slot reads differently in that configuration */

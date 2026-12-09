@@ -1,0 +1,14 @@
+# 397 restore names no refused type
+# defect: a restore refused for a missing type records nothing, so the host cannot tell which type is missing
+# caught by: testCustom_snapshot (the restore refusal tests: the name and version)
+#
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -371,7 +371,6 @@
+   // same table (operations, continuations, collector members, hooks).
+   const GLTANG_Type * type = attached_type(exec, name, facts.version);
+   if (!type || type->table_hash != facts.table_hash) {
+-    refuse_for(exec, NULL, name, facts.version);
+     return GRHEAP_ERR_INVALID;
+   }
+   *out = type;

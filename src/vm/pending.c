@@ -42,6 +42,7 @@
 
 #include <ghoti.io/lang-tang/macros.h>
 
+#include "../library/continuations.h"
 #include "test_hooks.h"
 #include "vm_internal.h"
 
@@ -52,19 +53,74 @@ static void pending_trace(GRHEAP_Tracer * tracer, void * payload) {
   }
 }
 
-const GRHEAP_Type gltang_type_pending = GRHEAP_TYPE_INIT_CODEC("lang-tang pending", sizeof(GLTANG_PendingObject), pending_trace, NULL, NULL, gltang_vm_pending_snapshot, NULL, &gltang_codec);
+const GRHEAP_Type gltang_type_pending = GRHEAP_TYPE_INIT_CODEC("lang-tang pending", sizeof(GLTANG_PendingObject), pending_trace, NULL, NULL, gltang_vm_pending_snapshot, gltang_vm_pending_restore, &gltang_codec);
+
+// A record names what asked by name, as an instance names its type (custom.c): a type by its name, version and table
+// hash, which covers its continuation table; a native by its library path and name (snapshot.c), and its continuation
+// table by its hash. The rest of the record is slots (traced) and plain numbers, frame offsets included, which a
+// restored guest stack gives the same meaning.
+enum { PENDING_OWNER_TYPE = 1, PENDING_OWNER_NATIVE = 2 };
 
 GRHEAP_Result gltang_vm_pending_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * writer) {
-  (void)writer;
-  // The record names its owner by address. Writing it by name and version needs the
-  // by-name mechanism of host types (story 8), which does not exist yet: the image is
-  // refused, and names the type when there is one.
-  const GLTANG_PendingObject * record = payload;
+  GLTANG_PendingObject * record = payload;
   GLTANG_Execution * exec = gltang_vm_execution_of(context);
-  if (exec && exec->handles && !exec->handles->snapshot_refused) {
-    exec->handles->snapshot_refused = record->type;
+  uint64_t owner = record->type ? PENDING_OWNER_TYPE : PENDING_OWNER_NATIVE;
+  GRHEAP_Result r = grheap_image_writer_write(writer, &owner, sizeof owner);
+  if (r == GRHEAP_OK && record->type) {
+    r = gltang_vm_image_put_type(exec, record->type, writer);
   }
-  return GRHEAP_ERR_INVALID;
+  else if (r == GRHEAP_OK) {
+    // A native made at run time is the host's and has no name an image could use: the take refuses, naming nothing.
+    r = gltang_vm_image_put_member(exec, record->member, writer);
+    uint64_t table = gltang_continuations_hash(0, record->member->continuations, record->member->continuation_count);
+    if (r == GRHEAP_OK) {
+      r = grheap_image_writer_write(writer, &table, sizeof table);
+    }
+  }
+  record->type = NULL;
+  record->member = NULL;
+  return r;
+}
+
+GRHEAP_Result gltang_vm_pending_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, void * user) {
+  (void)user;
+  GLTANG_PendingObject * record = payload;
+  GLTANG_Execution * exec = gltang_vm_execution_of(context);
+  uint64_t owner = 0;
+  GRHEAP_Result r = grheap_image_reader_read(reader, &owner, sizeof owner);
+  if (r != GRHEAP_OK) {
+    return r;
+  }
+  if (owner == PENDING_OWNER_TYPE) {
+    const GLTANG_Type * type = NULL;
+    r = gltang_vm_image_get_type(exec, reader, &type);
+    // The table hash matched, so the table is the same: the index and the operation still name what they did.
+    if (r == GRHEAP_OK && (record->continuation >= type->continuation_count || record->op >= GLTANG_TYPE_OP_COUNT)) {
+      r = GRHEAP_ERR_INVALID;
+    }
+    if (r == GRHEAP_OK) {
+      record->type = type;
+    }
+    return r;
+  }
+  if (owner != PENDING_OWNER_NATIVE) {
+    return GRHEAP_ERR_INVALID;
+  }
+  const GLTANG_LibraryMember * member = NULL;
+  uint64_t table = 0;
+  r = gltang_vm_image_get_member(exec, reader, &member);
+  if (r == GRHEAP_OK) {
+    r = grheap_image_reader_read(reader, &table, sizeof table);
+  }
+  if (r == GRHEAP_OK && (!(member->native_flags & GLTANG_NATIVE_FLAG_RESUMABLE) || record->op != GLTANG_TYPE_OP_COUNT ||
+                         gltang_continuations_hash(0, member->continuations, member->continuation_count) != table ||
+                         record->continuation >= member->continuation_count)) {
+    r = GRHEAP_ERR_INVALID;
+  }
+  if (r == GRHEAP_OK) {
+    record->member = member;
+  }
+  return r;
 }
 
 static inline GLTANG_PendingObject * record_of(GLTANG_Value v) {
@@ -171,6 +227,10 @@ void gltang_vm_test_fail_pending_at(GLTANG_Execution * execution, uint32_t at) {
     execution->test_fail_pending_at = at;
     execution->test_pending_made = 0;
   }
+}
+
+void gltang_vm_test_set_request_made(GLTANG_Execution * execution, bool made) {
+  execution->request_made = made;
 }
 
 uint64_t gltang_vm_test_replayed_copies(const GLTANG_Execution * execution) {

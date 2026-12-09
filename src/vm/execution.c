@@ -239,9 +239,10 @@ static size_t descriptor_inspect(const GRCORE_Context * context, GRCORE_SlotKind
   gltang_sink_init_buffer(&sink, buffer, size);
   sink.exec = exec;
   sink.limit = 1024;
+  sink.inspector = true;
   bool too_deep = false;
   // Printed as an element would be, a few levels deep: a debugger shows a
-  // summary, not a megabyte.
+  // summary, not a megabyte. An instance shows its slots or its type's view.
   (void)gltang_vm_render(&sink, value, GLTANG_RENDER_ELEMENT, GLTANG_MAX_VALUE_DEPTH - 3, &too_deep);
   return sink.needed;
 }
@@ -499,6 +500,8 @@ static void release_parts(GLTANG_Execution * exec) {
   }
   gltang_vm_outbuf_free(exec, &exec->main_act.out);
   gltang_vm_errors_free(exec);
+  gcu_allocator_free(exec->allocator, exec->snapshot_refused_name);
+  exec->snapshot_refused_name = NULL;
   grcore_port_release(exec->port);
   exec->port = NULL;
 #ifdef GLTANG_WITH_JIT

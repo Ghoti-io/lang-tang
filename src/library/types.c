@@ -186,6 +186,12 @@ static uint64_t table_hash(const GLTANG_Type * t) {
       }
     }
   }
+  if (t->descriptor.snapshot || t->descriptor.inspect) {
+    // Story 8's members, likewise only when declared: whether the bytes have hooks, and whether there is a view.
+    h = fnv_u64(h, UINT64_C(0x736e6170));  // "snap"
+    h = fnv_u64(h, t->descriptor.snapshot ? 1u : 0u);
+    h = fnv_u64(h, t->descriptor.inspect ? 1u : 0u);
+  }
   return h;
 }
 
@@ -263,6 +269,10 @@ GLTANG_Result gltang_type_registry_add(GLTANG_TypeRegistry * registry, const GLT
     return GLTANG_ERR_INVALID;
   }
   if (copy.weak_slot_count && !copy.weak_slots) {
+    return GLTANG_ERR_INVALID;
+  }
+  // Snapshots: what `snapshot` writes only `restore` can read, so a type declares both or neither.
+  if ((copy.snapshot != NULL) != (copy.restore != NULL)) {
     return GLTANG_ERR_INVALID;
   }
   const size_t weak_count = copy.weak_slots ? copy.weak_slot_count : 0u;

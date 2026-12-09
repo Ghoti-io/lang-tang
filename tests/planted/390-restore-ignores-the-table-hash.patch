@@ -1,0 +1,15 @@
+# 390 restore ignores the table hash
+# defect: a type of the same name and version is accepted with another operation table
+# caught by: testCustom_snapshot (the another-version-or-table test, the extra-operation arm)
+#
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -370,7 +370,7 @@
+   // The same type: its name and version find it among the destination's attached registries, and it declares the
+   // same table (operations, continuations, collector members, hooks).
+   const GLTANG_Type * type = attached_type(exec, name, facts.version);
+-  if (!type || type->table_hash != facts.table_hash) {
++  if (!type) {
+     refuse_for(exec, NULL, name, facts.version);
+     return GRHEAP_ERR_INVALID;
+   }

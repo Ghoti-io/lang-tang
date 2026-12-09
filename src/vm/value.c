@@ -70,8 +70,8 @@ static void map_store_trace(GRHEAP_Tracer * tracer, void * payload) {
 
 // An instance of a host-defined type: the slots, as many as its header says
 // (AD-11: the engine traces, no module does). The raw bytes after them are
-// never traced. The type pointer is the one host pointer it holds, so an
-// image refuses it by name (custom.c) until story 8 gives types their hooks.
+// never traced. The type pointer is the one host pointer it holds: an image
+// writes it by name and the bytes through the type's hooks (custom.c).
 // A weak slot is traced like any other: it holds the slot's cell, which the
 // instance keeps alive, and the cell's target is the heap's to clear.
 static void custom_trace(GRHEAP_Tracer * tracer, void * payload) {
@@ -81,20 +81,20 @@ static void custom_trace(GRHEAP_Tracer * tracer, void * payload) {
   }
 }
 
-const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, NULL, &gltang_codec);
+const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, gltang_vm_custom_restore, &gltang_codec);
 
 // An instance of a type with a finalizer: the same layout, trace and image
 // hook, and a destroy hook that runs the finalizer (custom.c). A type of its
 // own, chosen when the instance is made, so an instance of a type with none
 // has no destroy hook to run.
-const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT_CODEC("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, NULL, &gltang_codec);
+const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT_CODEC("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, gltang_vm_custom_final_restore, &gltang_codec);
 
 // The cell of a weak slot (vm_internal.h, GLTANG_WeakCell): no trace (its one
 // slot is the weak one, which the heap handles), the value codec's words
 // (`encoded`, so an immediate is left alone and never cleared), and no
-// callback when it clears: no host code can run there. An image cannot hold
-// a type with a weak spec, so its snapshot hook would never run (snapshot.c
-// names the refusal).
+// callback when it clears: no host code can run there. An image carries a
+// cell as the heap's weak object it is (its target kept only where something
+// else reaches it), and a restore registers it again.
 static const GRHEAP_WeakSpec weak_cell_spec = {GRHEAP_WEAK_CELL, offsetof(GLTANG_WeakCell, target), 0, 0, true, NULL};
 _Static_assert(offsetof(GLTANG_WeakCell, target) % 8u == 0, "the heap reads a weak slot at an 8-byte-aligned offset");
 

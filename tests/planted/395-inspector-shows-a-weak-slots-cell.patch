@@ -1,0 +1,17 @@
+# 395 inspector shows a weak slots cell
+# defect: the debugger shows a weak slot as its cell rather than its target
+# caught by: testCustom_snapshot (the weak-slot debugger test)
+#
+--- a/src/vm/text.c
++++ b/src/vm/text.c
+@@ -605,9 +605,7 @@
+       st = text(sink, ", ");
+     }
+     GLTANG_Value slot = custom->slots[i];
+-    if (gltang_type_weak_slot(type, i)) {
+-      slot = slot ? ((const GLTANG_WeakCell *)gltang_object(slot))->target : GLTANG_V_NULL;
+-    }
++    (void)gltang_type_weak_slot;
+     if (st == GLTANG_ST_OK) {
+       st = gltang_vm_render(sink, slot, GLTANG_RENDER_ELEMENT, depth + 1, too_deep);
+     }

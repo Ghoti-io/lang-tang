@@ -296,9 +296,22 @@
  * a container) cannot suspend, and run a request as a nested activation: the
  * callee must be a Tang function there, and a pause inside it is an unwind.
  *
- * A snapshot of an execution that holds an instance is refused
- * (::gltang_snapshot_refused_type names the type). The cell of a weak slot
- * does not refuse one by itself: it is in an image only where its instance is.
+ * **Snapshots and the debugger.** A snapshot writes an instance's type by its
+ * name, version and table hash (::gltang_type_table_hash), its slots as the
+ * values they hold (a weak slot as its cell, which an image carries), its
+ * flags, and its raw bytes through the type's `snapshot` member; a restore
+ * finds the type of that name and version among the destination execution's
+ * attached registries, requires the same table hash, and rebuilds the bytes
+ * through `restore`. The bytes may name host memory, so nothing writes them
+ * but the type: a type with raw bytes and no `snapshot` makes a take refuse,
+ * and a type the destination does not have (or has with another table) makes
+ * a restore refuse; each names the type (::gltang_snapshot_refused_type,
+ * ::gltang_snapshot_refused_type_name). A type with no raw bytes needs no
+ * hook. A restored instance of a type with a finalizer is finalized like any
+ * other, once its `restore` has run; one whose restore was refused never is.
+ * The debugger's view of an instance is the type's name and its slots, or the
+ * text of the type's `inspect` member, which is plain C over the raw bytes: no
+ * host callback runs while a debugger reads a paused execution.
  *
  * **Threads.** A registry is built on one thread. Once sealed, it and its
  * descriptors may be read from any thread. ::gltang_type_registry_retain and
@@ -554,6 +567,81 @@ typedef GLTANG_OpStatus (*GLTANG_TypeCopyFn)(GLTANG_NativeCall * call,
  */
 typedef void (*GLTANG_TypeFinalizeFn)(void * user, void * bytes, size_t byte_count);
 
+/** @brief Where a type's `snapshot` writes an instance's raw bytes. Opaque; valid for the call only. */
+typedef struct GLTANG_SnapshotWriter GLTANG_SnapshotWriter;
+
+/** @brief Where a type's `restore` reads them back. Opaque; valid for the call only. */
+typedef struct GLTANG_SnapshotReader GLTANG_SnapshotReader;
+
+/**
+ * @brief Writes what an instance's raw bytes mean, for a snapshot (type.h,
+ *   "Snapshots and the debugger").
+ *
+ * Plain C, on the execution's owner thread, inside a take: it must not call
+ * any other lang-tang function or touch the heap. It writes with
+ * ::gltang_snapshot_write whatever its `restore` needs to rebuild the bytes:
+ * the bytes themselves when they are plain data, or the names of what host
+ * pointers in them point at.
+ *
+ * @param user The descriptor's `user`.
+ * @param bytes The instance's raw bytes. Read only; valid for the call only.
+ * @param byte_count The type's byte count.
+ * @param writer Where to write.
+ * @return true; false refuses the snapshot, naming the type.
+ */
+typedef bool (*GLTANG_TypeSnapshotFn)(void * user, const void * bytes, size_t byte_count, GLTANG_SnapshotWriter * writer);
+
+/**
+ * @brief Rebuilds an instance's raw bytes from what its `snapshot` wrote.
+ *
+ * Plain C, on the destination execution's owner thread, inside a restore: it
+ * must not call any other lang-tang function or touch the heap. It must read
+ * exactly what `snapshot` wrote (::gltang_snapshot_read); bytes left unread
+ * refuse the restore.
+ *
+ * @param user The destination descriptor's `user`.
+ * @param reader What `snapshot` wrote.
+ * @param bytes The new instance's raw bytes, all zeros, to fill in.
+ * @param byte_count The type's byte count.
+ * @return true; false refuses the restore, naming the type. A refused restore
+ *   never finalizes the instance.
+ */
+typedef bool (*GLTANG_TypeRestoreFn)(void * user, GLTANG_SnapshotReader * reader, void * bytes, size_t byte_count);
+
+/**
+ * @brief The debugger's text for an instance, in place of its slots.
+ *
+ * Plain C, as `snprintf` is: it writes at most `size` bytes (the last a NUL)
+ * and answers the length the whole text has. It is called while the execution
+ * is paused, from the thread the debugger reads on, and must not call any other
+ * lang-tang function. The engine shows at most the first kilobyte.
+ *
+ * @param user The descriptor's `user`.
+ * @param bytes The instance's raw bytes. Read only; valid for the call only.
+ * @param byte_count The type's byte count.
+ * @param buffer Where to write; NULL when `size` is 0.
+ * @param size The buffer's size.
+ * @return The text's length, not counting the NUL.
+ */
+typedef size_t (*GLTANG_TypeInspectFn)(void * user, const void * bytes, size_t byte_count, char * buffer, size_t size);
+
+/**
+ * @brief Appends bytes to what a `snapshot` writes. ::GLTANG_ERR_INVALID for a
+ *   NULL writer or data with a non-zero size; ::GLTANG_ERR_OOM. A failed write
+ *   fails the take whatever the hook answers.
+ */
+GLTANG_API GLTANG_Result gltang_snapshot_write(GLTANG_SnapshotWriter * writer, const void * data, size_t size);
+
+/**
+ * @brief Reads the next `size` bytes a `snapshot` wrote. ::GLTANG_ERR_INVALID
+ *   for a NULL reader, for data NULL with a non-zero size, and for a read past
+ *   what was written (nothing is read then).
+ */
+GLTANG_API GLTANG_Result gltang_snapshot_read(GLTANG_SnapshotReader * reader, void * data, size_t size);
+
+/** @brief How many of the bytes a `snapshot` wrote are still unread; 0 for NULL. */
+GLTANG_API size_t gltang_snapshot_remaining(const GLTANG_SnapshotReader * reader);
+
 /**
  * @brief What a type is. Size-prefixed: set `size` to
  *   `sizeof(GLTANG_TypeDescriptor)` (::GLTANG_TYPE_DESCRIPTOR_INIT does), and
@@ -606,6 +694,10 @@ typedef struct GLTANG_TypeDescriptor {
   GLTANG_TypeFinalizeFn finalizer;            ///< Run once per instance when it dies; NULL for none. A value type with one must have `copy`.
   const uint32_t * weak_slots;                ///< The slot indices that are weak, each below `slot_count`, none twice; copied. NULL for none.
   size_t weak_slot_count;                     ///< Entries of `weak_slots`.
+  // Added after story 9 (snapshots and the debugger, story 8); a descriptor sized without them has no hooks.
+  GLTANG_TypeSnapshotFn snapshot;             ///< Writes the raw bytes into a snapshot; with `restore` or neither. A type with raw bytes and none refuses a snapshot.
+  GLTANG_TypeRestoreFn restore;               ///< Rebuilds them; with `snapshot` or neither.
+  GLTANG_TypeInspectFn inspect;               ///< The debugger's text for an instance; NULL to show its slots.
 } GLTANG_TypeDescriptor;
 
 /** @brief The smallest `size` a descriptor may state: every member of this first version. */
@@ -621,7 +713,7 @@ typedef struct GLTANG_TypeDescriptor {
  * `{.size = ...}` both draw `-Wmissing-field-initializers` from g++ (C accepts
  * the designated form, C++17 has none). A member added later is added here too.
  */
-#define GLTANG_TYPE_DESCRIPTOR_INIT {sizeof(GLTANG_TypeDescriptor), NULL, 0, 0, 0, false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0u, NULL, 0u, GLTANG_COPY_REFERENCE, NULL, NULL, NULL, 0u}
+#define GLTANG_TYPE_DESCRIPTOR_INIT {sizeof(GLTANG_TypeDescriptor), NULL, 0, 0, 0, false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0u, NULL, 0u, GLTANG_COPY_REFERENCE, NULL, NULL, NULL, 0u, NULL, NULL, NULL}
 
 /**
  * @brief Creates an empty registry with a reference count of one.
@@ -771,13 +863,34 @@ GLTANG_API GLTANG_Result gltang_execution_attach_types(
  * @brief The type that made the last ::gltang_snapshot_take of this
  *   execution refuse, or NULL.
  *
- * An instance of a host-defined type cannot be in a snapshot yet: a take of an
- * execution whose heap holds one live is refused with
- * ::GLTANG_ERR_UNSUPPORTED, and this names the type of the first instance the
- * take met. A later take that is not refused for a type clears it.
+ * A take is refused with ::GLTANG_ERR_UNSUPPORTED by an instance whose type has
+ * raw bytes and no `snapshot`, or whose `snapshot` answered false, and this
+ * names the type of the first such instance the take met. A later take or
+ * restore that is not refused for a type clears it. A restore cannot name a
+ * type of the destination it did not find: ::gltang_snapshot_refused_type_name
+ * names it for both.
  */
 GLTANG_API const GLTANG_Type * gltang_snapshot_refused_type(
     const GLTANG_Execution * execution);
+
+/**
+ * @brief The name and version of the type that made the last
+ *   ::gltang_snapshot_take or ::gltang_snapshot_restore of this execution
+ *   refuse, or NULL.
+ *
+ * A restore is refused with ::GLTANG_ERR_INVALID by an instance of a type that
+ * no attached registry of the destination has by that name and version, that
+ * one has with another table hash or another slot or byte count, or whose
+ * `restore` answered false. The text is the engine's, valid until the next take
+ * or restore of the execution, or its destruction.
+ *
+ * @param execution The execution.
+ * @param out_version Receives the version when a name is answered; may be NULL.
+ * @return The name, or NULL when the last take or restore was not refused for a
+ *   type.
+ */
+GLTANG_API const char * gltang_snapshot_refused_type_name(
+    const GLTANG_Execution * execution, uint32_t * out_version);
 
 #ifdef __cplusplus
 }

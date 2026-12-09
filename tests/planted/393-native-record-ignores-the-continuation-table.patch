@@ -1,0 +1,15 @@
+# 393 native record ignores the continuation table
+# defect: a pending record of a native restores against a native with another continuation table
+# caught by: testCustom_reentry (the native-not-resumable-or-another-table test, the other-table arm)
+#
+--- a/src/vm/pending.c
++++ b/src/vm/pending.c
+@@ -113,7 +113,7 @@
+     r = grheap_image_reader_read(reader, &table, sizeof table);
+   }
+   if (r == GRHEAP_OK && (!(member->native_flags & GLTANG_NATIVE_FLAG_RESUMABLE) || record->op != GLTANG_TYPE_OP_COUNT ||
+-                         gltang_continuations_hash(0, member->continuations, member->continuation_count) != table ||
++                         (gltang_continuations_hash(0, member->continuations, member->continuation_count) != table && false) ||
+                          record->continuation >= member->continuation_count)) {
+     r = GRHEAP_ERR_INVALID;
+   }

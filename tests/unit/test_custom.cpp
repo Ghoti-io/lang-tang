@@ -1630,12 +1630,14 @@ TEST(Custom, AnErrorAnElementsEqualAnswersIsTheContainerComparisonsValue) {
 // Snapshots, compiled code, threads
 // ---------------------------------------------------------------------------
 
-TEST(Custom, ASnapshotOfAnExecutionHoldingAnInstanceIsRefusedNamingTheType) {
+TEST(Custom, ASnapshotOfAnExecutionHoldingAnInstanceWithRawBytesAndNoHookIsRefusedNamingTheType) {
+  // money has eight raw bytes and no `snapshot`: only the type knows what they name. (A type with no raw bytes, or
+  // with the hooks, is carried: test_custom_snapshot.cpp.)
   for (bool hold : {true, false}) {
     Types types;
     Config config;
     config.fuel = 2000;
-    std::string source = std::string(PRELUDE) + (hold ? "p = plain();" : "p = 1;") + " i = 0; while (true) { i += 1; }";
+    std::string source = std::string(PRELUDE) + (hold ? "p = money(5);" : "p = plain();") + " i = 0; while (true) { i += 1; }";
     Compiled compiled(source);
     Context context(compiled.program, config);
     ASSERT_TRUE(context.ok());
@@ -1655,11 +1657,12 @@ TEST(Custom, ASnapshotOfAnExecutionHoldingAnInstanceIsRefusedNamingTheType) {
     GLTANG_Result taken = gltang_snapshot_take(context.execution, &snapshot);
     if (hold) {
       EXPECT_EQ(taken, GLTANG_ERR_UNSUPPORTED);
-      EXPECT_STREQ(gltang_type_name(gltang_snapshot_refused_type(context.execution)), "plain");
+      EXPECT_STREQ(gltang_type_name(gltang_snapshot_refused_type(context.execution)), "money");
+      EXPECT_STREQ(gltang_snapshot_refused_type_name(context.execution, nullptr), "money");
       EXPECT_EQ(snapshot, nullptr);
     }
     else {
-      // The control: the same execution with no instance live is captured.
+      // The control: the same execution with an instance of a type with no raw bytes is captured.
       EXPECT_EQ(taken, GLTANG_OK);
       EXPECT_EQ(gltang_snapshot_refused_type(context.execution), nullptr);
       gltang_snapshot_release(snapshot);
@@ -1689,7 +1692,7 @@ TEST(Custom, ATakeRefusedForAnotherReasonClearsTheTypeAnEarlierTakeNamed) {
   config.fuel = 2000;
   // Paused in the first loop with an instance live, then in the second with a
   // persistent handle held as well.
-  Compiled compiled(PRELUDE "p = plain(); i = 0; while (i < 20000) { i += 1; } use keep; keep(1); while (true) { i += 1; }");
+  Compiled compiled(PRELUDE "p = money(1); i = 0; while (i < 20000) { i += 1; } use keep; keep(1); while (true) { i += 1; }");
   Context context(compiled.program, config);
   ASSERT_TRUE(context.ok());
   types.context = &context;
@@ -1707,11 +1710,12 @@ TEST(Custom, ATakeRefusedForAnotherReasonClearsTheTypeAnEarlierTakeNamed) {
   ASSERT_TRUE(context.paused());
   GLTANG_Snapshot * snapshot = nullptr;
   EXPECT_EQ(gltang_snapshot_take(context.execution, &snapshot), GLTANG_ERR_UNSUPPORTED);
-  EXPECT_STREQ(gltang_type_name(gltang_snapshot_refused_type(context.execution)), "plain");
+  EXPECT_STREQ(gltang_type_name(gltang_snapshot_refused_type(context.execution)), "money");
   ASSERT_FALSE(context.finished_after_raising(1000000));
   ASSERT_TRUE(context.paused());
   EXPECT_EQ(gltang_snapshot_take(context.execution, &snapshot), GLTANG_ERR_UNSUPPORTED) << "a persistent handle is held";
   EXPECT_EQ(gltang_snapshot_refused_type(context.execution), nullptr) << "this take was not refused for a type";
+  EXPECT_EQ(gltang_snapshot_refused_type_name(context.execution, nullptr), nullptr);
   EXPECT_EQ(snapshot, nullptr);
   types.context = nullptr;
 }

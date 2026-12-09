@@ -4,9 +4,9 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -208,6 +208,7 @@
-   GLTANG_CustomObject * custom = payload;
-   const GLTANG_Type * type = custom->type;
+@@ -213,6 +213,7 @@
+     return;
+   }
    type->descriptor.finalizer(type->descriptor.user, gltang_custom_bytes(custom), type->descriptor.byte_count);
 +  type->descriptor.finalizer(type->descriptor.user, gltang_custom_bytes(custom), type->descriptor.byte_count); /* planted */
    // Last: the registry holds the type, its descriptor and the module the finalizer is in. This can be the last

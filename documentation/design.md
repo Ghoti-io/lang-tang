@@ -914,8 +914,8 @@ is live and even while it is free, so a released handle is a tombstone and the
 slot can be reused; the count is limited (default 4,096; 109); the table, the
 libraries and the native records are freed with the execution (108, 111, 112). A
 snapshot is refused while one is live, or while the execution owns a run-time
-library or native (an image cannot name them; story 8 gives host values hooks and
-the refusal its name).
+library or native (an image cannot name them: they are the host's own pointers,
+with no name another process could resolve).
 
 **The state is lazy.** Everything the handle API keeps for an execution (the frames, the serial counter, the limits, the persistent table, the libraries and native records it owns) is one `GLTANG_HandleState`, made when a callback first asks for a handle; the execution holds one pointer. The first version put the fields in the execution itself, which grew it past 1,032 bytes, the largest block glibc's per-thread cache serves, and cost every engine of a request 400 instructions to make and free (`workaround-list-20-precompiled` +1.3%); the pointer keeps the execution at 1,000 bytes.
 
@@ -1097,10 +1097,8 @@ operation reads it, and the JIT never looks at the operand of an arithmetic
 instruction. ctang passed
 false in every call (its parser desugars the same way), so this is new.
 
-**What is not here** (story 7 and later): a snapshot of an execution whose
-heap holds a live instance is refused: the heap type's snapshot hook refuses the
-image and records the type, and `gltang_snapshot_take` answers
-`GLTANG_ERR_UNSUPPORTED` with `gltang_snapshot_refused_type` naming it. Compiled
+**What is not here** (story 7 and later): an instance in a snapshot is written
+by its type's name ("Snapshots", "Host-defined types in an image"). Compiled
 code exits to the interpreter on a custom operand of an operator, a truth test, an
 index, a slice or an attribute, as on any operand that fails its guard (the
 dispatch compiled is a later story's). Weak slots, the bytes in place, finalizers,
@@ -1353,10 +1351,15 @@ first, as the others do (the exit is a counted one, as theirs are). The
 differential of the fixtures (JIT on against off) gives identical answers, output and errors, and no
 `JIT=yes` statistic gains an exit kind.
 
-**Snapshots.** A snapshot at a pause with a record open is refused (`GLTANG_ERR_UNSUPPORTED`, and
-`gltang_snapshot_refused_type` names the type that asked): the record names its owner by address, and writing it
-by name and version needs a by-name mechanism for host types, which does not exist yet. The pending heap type's
-snapshot hook refuses the same way. The criterion that a pause round-trips is dropped until then.
+**Snapshots.** A pause with records open round-trips. A record is a heap object whose slots are values and
+whose other fields are numbers (frame offsets the restored guest stack gives the same meaning, an index into
+a continuation table, an operation, a dispatch step); its owner is written by name: a type by name, version and
+table hash (which covers its continuation table), a native by its library path and name with the hash of its
+continuation table. A restore refuses a native that is missing, not resumable or has another table, and a type
+that does not resolve, and checks the index against the table it found. The one C field a return reads,
+`deliver_frame`, is in the engine's blob. A take is refused (`GLTANG_ERR_INVALID`) in the states a pause never
+leaves: a request in flight, an instruction running again, a nested run. The tests take an image at every pause
+of nested, chained and sorting requests and finish each in an execution with types and natives of its own.
 
 **The cost of a callback that asks for nothing.** `RET`, `HALT` and the return of a compiled function each
 gained the one load and compare above. The operation bracket gained a load of the request flag and a few
@@ -1395,10 +1398,9 @@ holds. No host code runs when a cell clears: `cleared` is called with the heap b
 host polls (`slot_cleared`, or a null `slot_get`). The price is one allocation per weak slot, at its first store,
 and a cell for as long as its instance lives. A collection's weak pass costs nothing while no cell exists.
 
-**A cell and an image.** An image carries weak cells, so a cell refuses nothing by itself. A cell is reached
-only through its instance, and an instance of a host-defined type refuses the take until such types can be
-written by name, so `gltang_snapshot_refused_type` names the instance's type. A cell whose instance nothing
-reaches is not in the image.
+**A cell and an image.** An image carries weak cells as the heap's weak objects they are: a cell's target is
+kept only where something else reaches it, and the restore registers the cell again, so a weak slot reads the
+same object, or null, on both sides. A cell whose instance nothing reaches is not in the image.
 
 **The bytes in place, and the pin.** Every operand of an operation (and every argument of a native) is pinned for
 the call by the conservative segment of the bracket's activation record, which names the copies of the operands
@@ -4486,6 +4488,31 @@ run left a program in the execution (and the constants it made): it is named the
 same way and must have the same program identity. A name that does not resolve
 refuses the restore with the destination exactly as it was, and a test runs that
 destination's own program afterwards to show it.
+
+**Host-defined types in an image** (story 8). An instance is written by its type's name, version and
+operation-table hash, its slot and byte counts, and then the bytes its type's `snapshot` wrote (length first);
+its slots are values the image carries like any other. The take also clears the type pointer and the raw bytes
+of the payload it writes, so no host pointer is in an image. Only the type knows what its raw bytes name (a
+host pointer, a file, a lock), so a type with raw bytes and no `snapshot` refuses the take, as does a `snapshot`
+that answers false; a type with no raw bytes needs no hook. A type declares `snapshot` and `restore` together.
+The restore looks the name and version up among the destination's attached registries (attaching refuses a
+clash, so there is at most one), requires the same table hash and layout and the same heap type (a type with a
+finalizer is made as the heap type that finalizes), and hands the bytes to the type's `restore`, which must read
+exactly what was written: one that answers false or leaves bytes unread refuses. Only then does the payload get
+its type, and an instance of a type with a finalizer its reference to its registry, so a refused restore leaves
+a payload the destroy hook skips: nothing is finalized that the destination never restored. A refusal names
+the type by name and version (`gltang_snapshot_refused_type_name`), at the take and at the restore, and by
+pointer at the take (`gltang_snapshot_refused_type`); the next take or restore forgets it. The table hash folds
+the hooks (and `inspect`) in only when a descriptor declares them, so a descriptor sized before this story
+hashes as it did. The hooks are given the type's `user` and the bytes; they run inside the heap's image and must
+not call back into the engine.
+
+**The debugger.** An inspector reads values through the engine descriptor's `inspect` (`execution.c`), which
+renders into a buffer with the sink's `inspector` flag set. An instance shows as `Custom: name` followed by its
+type's `inspect` text over the raw bytes (at most a kilobyte; the type writes as `snprintf` does), or, with no
+`inspect`, by its slots as elements (a weak slot as its target, null once cleared). No other host code runs: a
+debugger reads a paused program and must not run a host (`print` and `to_string` are not called). Raw bytes with
+no `inspect` are not shown.
 
 **When a snapshot may be taken** (AD-20): by the owning thread, with the execution
 paused, or new and parked outside `run`, with no template call in flight, no host

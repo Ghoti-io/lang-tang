@@ -15,5 +15,5 @@
 -    }
 +    /* planted: the weak slots' indices are not folded in */
    }
-   return h;
- }
+   if (t->descriptor.snapshot || t->descriptor.inspect) {
+     // Story 8's members, likewise only when declared: whether the bytes have hooks, and whether there is a view.

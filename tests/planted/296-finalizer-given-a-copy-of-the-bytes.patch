@@ -4,10 +4,10 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -207,7 +207,9 @@
-   // touched, and nothing is allocated in the heap. The instance's ID is already forgotten.
-   GLTANG_CustomObject * custom = payload;
-   const GLTANG_Type * type = custom->type;
+@@ -212,7 +212,9 @@
+     // holds no registry.
+     return;
+   }
 -  type->descriptor.finalizer(type->descriptor.user, gltang_custom_bytes(custom), type->descriptor.byte_count);
 +  unsigned char copy[64] = {0}; /* planted */
 +  memcpy(copy, gltang_custom_bytes(custom), type->descriptor.byte_count < sizeof copy ? type->descriptor.byte_count : sizeof copy);

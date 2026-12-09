@@ -1,0 +1,15 @@
+# 329 snapshot taken with a request in flight
+# defect: the take no longer refuses a state no pause leaves (a request in flight, an instruction running again, a nested run)
+# caught by: testCustom_reentry (the request-in-flight test)
+#
+--- a/src/vm/snapshot.c
++++ b/src/vm/snapshot.c
+@@ -1065,7 +1065,7 @@
+   if (execution->handles && (execution->handles->persistent_live || execution->handles->held_library_count || execution->handles->owned_member_count)) {
+     return GLTANG_ERR_UNSUPPORTED;
+   }
+-  if (execution->run_base_pending || execution->request_made || execution->resume_active) {
++  if (execution->run_base_pending || execution->resume_active) {
+     // A pause is taken between instructions of the outermost run, with no request in flight and no instruction
+     // running again: a nested run cannot pause (a pause there is an unwind). Anything else is not a state an image
+     // describes.

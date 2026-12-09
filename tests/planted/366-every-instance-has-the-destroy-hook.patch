@@ -20,6 +20,6 @@
 +  if (!type->finalizable) {
 +    return;
 +  }
-   type->descriptor.finalizer(type->descriptor.user, gltang_custom_bytes(custom), type->descriptor.byte_count);
-   // Last: the registry holds the type, its descriptor and the module the finalizer is in. This can be the last
-   // reference, which frees the registry with the process allocator it was made with.
+   if (!type) {
+     // An instance a refused restore made: its type's `restore` never finished, so it has nothing to finalize and
+     // holds no registry.

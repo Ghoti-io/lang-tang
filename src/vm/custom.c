@@ -207,6 +207,11 @@ void gltang_vm_custom_destroy(void * payload) {
   // touched, and nothing is allocated in the heap. The instance's ID is already forgotten.
   GLTANG_CustomObject * custom = payload;
   const GLTANG_Type * type = custom->type;
+  if (!type) {
+    // An instance a refused restore made: its type's `restore` never finished, so it has nothing to finalize and
+    // holds no registry.
+    return;
+  }
   type->descriptor.finalizer(type->descriptor.user, gltang_custom_bytes(custom), type->descriptor.byte_count);
   // Last: the registry holds the type, its descriptor and the module the finalizer is in. This can be the last
   // reference, which frees the registry with the process allocator it was made with.
@@ -235,17 +240,249 @@ GLTANG_Value gltang_vm_weak_cell_make(GLTANG_Execution * exec, GLTANG_Value targ
   return gltang_value_of(cell);
 }
 
-GRHEAP_Result gltang_vm_custom_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * writer) {
-  (void)writer;
-  // The payload is a copy whose type pointer is intact. The type has no way yet
-  // to be written by name and restored (story 8), so the image is refused, and
-  // the refusal names the type: the one diagnostic this hook leaves.
-  const GLTANG_CustomObject * custom = payload;
-  GLTANG_Execution * exec = gltang_vm_execution_of(context);
-  if (exec && exec->handles && !exec->handles->snapshot_refused) {
-    exec->handles->snapshot_refused = custom->type;
+// ---------------------------------------------------------------------------
+// Snapshots (type.h, "Snapshots and the debugger")
+// ---------------------------------------------------------------------------
+//
+// An instance's payload in an image keeps its header and its slots (which the image turns into indices); the type
+// pointer and the raw bytes are cleared, and its extra bytes say what they were: the type's name, version, table hash,
+// slot and byte counts, then what the type's `snapshot` wrote, length first. The restore finds the type among the
+// destination's attached registries, checks all of it, and hands the bytes to the type's `restore`; only then does
+// the payload get its type (and an instance of a type with a finalizer its registry reference), so a refused restore
+// leaves a payload the destroy hook skips.
+
+struct GLTANG_SnapshotWriter {
+  unsigned char * bytes;
+  size_t length;
+  size_t capacity;
+  bool failed;          ///< An allocation failed: the take fails with it, whatever the hook answers.
+};
+
+struct GLTANG_SnapshotReader {
+  const unsigned char * bytes;
+  size_t length;
+  size_t at;
+};
+
+GLTANG_Result gltang_snapshot_write(GLTANG_SnapshotWriter * writer, const void * data, size_t size) {
+  if (!writer || (!data && size)) {
+    return GLTANG_ERR_INVALID;
   }
-  return GRHEAP_ERR_INVALID;
+  if (writer->failed) {
+    return GLTANG_ERR_OOM;
+  }
+  if (size > SIZE_MAX - writer->length) {
+    writer->failed = true;
+    return GLTANG_ERR_OOM;
+  }
+  if (writer->length + size > writer->capacity) {
+    size_t grown = writer->capacity ? writer->capacity : 64u;
+    while (grown < writer->length + size) {
+      grown = grown > SIZE_MAX / 2u ? writer->length + size : grown * 2u;
+    }
+    unsigned char * bigger = gcu_realloc(writer->bytes, grown);
+    if (!bigger) {
+      writer->failed = true;
+      return GLTANG_ERR_OOM;
+    }
+    writer->bytes = bigger;
+    writer->capacity = grown;
+  }
+  if (size) {
+    memcpy(writer->bytes + writer->length, data, size);
+    writer->length += size;
+  }
+  return GLTANG_OK;
+}
+
+GLTANG_Result gltang_snapshot_read(GLTANG_SnapshotReader * reader, void * data, size_t size) {
+  if (!reader || (!data && size) || size > reader->length - reader->at) {
+    return GLTANG_ERR_INVALID;
+  }
+  if (size) {
+    memcpy(data, reader->bytes + reader->at, size);
+    reader->at += size;
+  }
+  return GLTANG_OK;
+}
+
+size_t gltang_snapshot_remaining(const GLTANG_SnapshotReader * reader) {
+  return reader ? reader->length - reader->at : 0;
+}
+
+/** Records the type a take or restore refused for, by name and version (and by pointer when it is the source's). */
+static void refuse_for(GLTANG_Execution * exec, const GLTANG_Type * type, const char * name, uint32_t version) {
+  if (!exec || exec->snapshot_refused_name || (exec->handles && exec->handles->snapshot_refused)) {
+    return;   // the first instance met is the one named
+  }
+  if (exec->handles && type) {
+    exec->handles->snapshot_refused = type;
+  }
+  // The name from an image lives only as long as the image: keep a copy. Without the memory for one the refusal
+  // stands and is named by pointer only (at a take), never by a name the execution does not hold.
+  const char * end = memchr(name, '\0', GLTANG_TYPE_NAME_MAX + 1u);
+  size_t length = end ? (size_t)(end - name) : GLTANG_TYPE_NAME_MAX;
+  char * copy = gcu_allocator_malloc(exec->allocator, length + 1u);
+  if (copy) {
+    memcpy(copy, name, length);
+    copy[length] = '\0';
+    exec->snapshot_refused_name = copy;
+    exec->snapshot_refused_version = version;
+  }
+}
+
+/** The attached type of a name and version, or NULL. Attaching refuses a clash, so there is at most one. */
+static const GLTANG_Type * attached_type(const GLTANG_Execution * exec, const char * name, uint32_t version) {
+  const GLTANG_HandleState * hs = exec ? exec->handles : NULL;
+  for (size_t i = 0; hs && i < hs->registry_count; ++i) {
+    const GLTANG_Type * type = gltang_type_registry_find(hs->registries[i], name, version);
+    if (type) {
+      return type;
+    }
+  }
+  return NULL;
+}
+
+/** A type's name, version and table hash, as an image records them. */
+typedef struct ImageType {
+  uint32_t version;
+  uint32_t reserved;        ///< Zero.
+  uint64_t table_hash;
+} ImageType;
+
+GRHEAP_Result gltang_vm_image_put_type(GLTANG_Execution * exec, const GLTANG_Type * type, GRHEAP_ImageWriter * w) {
+  // The type must be the one its name and version find, or a restore into this very execution would find another.
+  if (attached_type(exec, type->name, type->descriptor.version) != type) {
+    refuse_for(exec, type, type->name, type->descriptor.version);
+    return GRHEAP_ERR_INVALID;
+  }
+  ImageType facts = {type->descriptor.version, 0u, type->table_hash};
+  GRHEAP_Result r = grheap_image_writer_string(w, type->name);
+  return r == GRHEAP_OK ? grheap_image_writer_write(w, &facts, sizeof facts) : r;
+}
+
+GRHEAP_Result gltang_vm_image_get_type(GLTANG_Execution * exec, GRHEAP_ImageReader * r, const GLTANG_Type ** out) {
+  const char * name = NULL;
+  ImageType facts;
+  if (grheap_image_reader_string(r, &name, NULL) != GRHEAP_OK || grheap_image_reader_read(r, &facts, sizeof facts) != GRHEAP_OK || facts.reserved) {
+    return GRHEAP_ERR_INVALID;
+  }
+  // The same type: its name and version find it among the destination's attached registries, and it declares the
+  // same table (operations, continuations, collector members, hooks).
+  const GLTANG_Type * type = attached_type(exec, name, facts.version);
+  if (!type || type->table_hash != facts.table_hash) {
+    refuse_for(exec, NULL, name, facts.version);
+    return GRHEAP_ERR_INVALID;
+  }
+  *out = type;
+  return GRHEAP_OK;
+}
+
+/** What an instance's image records after its type, in this order; then the bytes its type's `snapshot` wrote. */
+typedef struct ImageInstance {
+  uint32_t slot_count;
+  uint32_t byte_count;
+  uint64_t blob_length;
+} ImageInstance;
+
+GRHEAP_Result gltang_vm_custom_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * writer) {
+  // The payload is a copy: its type pointer is intact and its bytes are the instance's.
+  GLTANG_CustomObject * custom = payload;
+  const GLTANG_Type * type = custom->type;
+  const GLTANG_TypeDescriptor * d = &type->descriptor;
+  GLTANG_Execution * exec = gltang_vm_execution_of(context);
+  if (d->byte_count && !d->snapshot) {
+    // Only the type knows what its bytes name: with no hook, nothing may copy them.
+    refuse_for(exec, type, type->name, d->version);
+    return GRHEAP_ERR_INVALID;
+  }
+  GLTANG_SnapshotWriter blob = {NULL, 0, 0, false};
+  if (d->byte_count) {
+    bool written = d->snapshot(d->user, gltang_custom_bytes(custom), d->byte_count, &blob);
+    if (blob.failed) {
+      gcu_free(blob.bytes);
+      return GRHEAP_ERR_OOM;
+    }
+    if (!written) {
+      gcu_free(blob.bytes);
+      refuse_for(exec, type, type->name, d->version);
+      return GRHEAP_ERR_INVALID;
+    }
+  }
+  ImageInstance facts = {d->slot_count, d->byte_count, blob.length};
+  GRHEAP_Result r = gltang_vm_image_put_type(exec, type, writer);
+  if (r == GRHEAP_OK) {
+    r = grheap_image_writer_write(writer, &facts, sizeof facts);
+  }
+  if (r == GRHEAP_OK && blob.length) {
+    r = grheap_image_writer_write(writer, blob.bytes, blob.length);
+  }
+  gcu_free(blob.bytes);
+  // No host pointer stays in the image: the type is its name, and the bytes are what the type wrote.
+  memset(gltang_custom_bytes(custom), 0, d->byte_count);
+  custom->type = NULL;
+  return r;
+}
+
+/** Restores an instance made as the heap type for a finalizer (`finalizable`) or the one without. */
+static GRHEAP_Result custom_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, bool finalizable) {
+  GLTANG_CustomObject * custom = payload;
+  GLTANG_Execution * exec = gltang_vm_execution_of(context);
+  const GLTANG_Type * type = NULL;
+  GRHEAP_Result r = gltang_vm_image_get_type(exec, reader, &type);
+  if (r != GRHEAP_OK) {
+    return r;
+  }
+  ImageInstance facts;
+  if (grheap_image_reader_read(reader, &facts, sizeof facts) != GRHEAP_OK) {
+    return GRHEAP_ERR_INVALID;
+  }
+  // The table hash covers the counts and the collector's members; these are checked against the payload the image
+  // made, and the heap type the instance was made as must be the one the type's finalizer calls for.
+  if (custom->slot_count != type->descriptor.slot_count || facts.slot_count != type->descriptor.slot_count ||
+      facts.byte_count != type->descriptor.byte_count ||
+      type->finalizable != finalizable ||
+      (!facts.byte_count && facts.blob_length) || facts.blob_length > SIZE_MAX) {
+    refuse_for(exec, NULL, type->name, type->descriptor.version);
+    return GRHEAP_ERR_INVALID;
+  }
+  if (facts.byte_count) {
+    unsigned char * bytes = facts.blob_length ? gcu_malloc((size_t)facts.blob_length) : NULL;
+    if (facts.blob_length && !bytes) {
+      return GRHEAP_ERR_OOM;
+    }
+    if (facts.blob_length && grheap_image_reader_read(reader, bytes, (size_t)facts.blob_length) != GRHEAP_OK) {
+      gcu_free(bytes);
+      return GRHEAP_ERR_INVALID;
+    }
+    GLTANG_SnapshotReader blob = {bytes, (size_t)facts.blob_length, 0};
+    const GLTANG_TypeDescriptor * d = &type->descriptor;
+    const bool restored = d->restore(d->user, &blob, gltang_custom_bytes(custom), d->byte_count);
+    const bool all_read = blob.at == blob.length;
+    gcu_free(bytes);
+    if (!restored || !all_read) {
+      // The bytes may be half written: zero them, so nothing later reads what the type did not finish.
+      memset(gltang_custom_bytes(custom), 0, d->byte_count);
+      refuse_for(exec, NULL, type->name, d->version);
+      return GRHEAP_ERR_INVALID;
+    }
+  }
+  custom->type = type;
+  if (type->finalizable) {
+    // As at creation (gltang_vm_make_custom): the instance holds its registry until its finalizer has run.
+    (void)gltang_type_registry_retain((GLTANG_TypeRegistry *)(uintptr_t)type->registry);
+  }
+  return GRHEAP_OK;
+}
+
+GRHEAP_Result gltang_vm_custom_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, void * user) {
+  (void)user;
+  return custom_restore(context, payload, reader, false);
+}
+
+GRHEAP_Result gltang_vm_custom_final_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, void * user) {
+  (void)user;
+  return custom_restore(context, payload, reader, true);
 }
 
 // ---------------------------------------------------------------------------

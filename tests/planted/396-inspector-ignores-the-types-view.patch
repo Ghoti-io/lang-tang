@@ -1,0 +1,17 @@
+# 396 inspector ignores the types view
+# defect: the debugger renders an instance as a describe would, ignoring the type's inspect view and its slots
+# caught by: testCustom_snapshot (the debugger tests)
+#
+--- a/src/vm/text.c
++++ b/src/vm/text.c
+@@ -709,9 +709,7 @@
+     case GLTANG_KIND_RNG:
+       return mode == GLTANG_RENDER_PRINT ? GLTANG_ST_OK : text(sink, "RNG");
+     case GLTANG_KIND_CUSTOM: {
+-      if (sink->inspector) {
+-        return render_inspected(sink, v, depth, too_deep);
+-      }
++      (void)render_inspected;
+       // The type's own text, where a callback may run: a print or a to-string, not an inspector's
+       // buffer (a debugger asks a paused program what a value is and must not run a host).
+       if (sink->exec && sink->mode != GLTANG_SINK_BUFFER) {

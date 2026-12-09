@@ -891,6 +891,15 @@ GLTANG_OpStatus val_copy(GLTANG_NativeCall * call, void * user, GLTANG_Handle) {
 // The fixture a test builds: the types, the natives and what they log
 // ---------------------------------------------------------------------------
 
+/// The hooks of a type whose raw bytes are plain numbers: they are written and read back as they are.
+bool bytes_snapshot(void *, const void * bytes, size_t byte_count, GLTANG_SnapshotWriter * w) {
+  return gltang_snapshot_write(w, bytes, byte_count) == GLTANG_OK;
+}
+
+bool bytes_restore(void *, GLTANG_SnapshotReader * r, void * bytes, size_t byte_count) {
+  return gltang_snapshot_read(r, bytes, byte_count) == GLTANG_OK;
+}
+
 struct Types {
   GLTANG_TypeRegistry * registry = nullptr;
   const GLTANG_Type * req = nullptr;
@@ -907,17 +916,25 @@ struct Types {
   ValUser val_user;
   Fx fx_req, fx_ref, fx_log;
   std::vector<std::string> log;
-  Types() {
+  /// `snapshots`: every type with raw bytes declares the hooks (they copy the bytes), so that an image can carry it.
+  explicit Types(bool snapshots = false) {
+    auto add = [&](GLTANG_TypeDescriptor & d, const GLTANG_Type ** out) {
+      if (snapshots && d.byte_count) {
+        d.snapshot = bytes_snapshot;
+        d.restore = bytes_restore;
+      }
+      EXPECT_EQ(gltang_type_registry_add(registry, &d, out), GLTANG_OK);
+    };
     EXPECT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
     fx_req.direct = false;
     fx_ref.direct = true;
     fx_log.log = &log;
     GLTANG_TypeDescriptor d = ops_descriptor("ops", &fx_req, true);
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &req), GLTANG_OK);
+    add(d, &req);
     d = ops_descriptor("ref", &fx_ref, false);
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &ref), GLTANG_OK);
+    add(d, &ref);
     d = ops_descriptor("refr", &fx_ref, true);
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &refr), GLTANG_OK);
+    add(d, &refr);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
     d.name = "rx";
@@ -931,7 +948,7 @@ struct Types {
     d.resumable_ops = (1u << GLTANG_TYPE_OP_ADD) | (1u << GLTANG_TYPE_OP_NOT_EQUAL) | (1u << GLTANG_TYPE_OP_EQUAL) | (1u << GLTANG_TYPE_OP_CAST);
     d.continuations = kRxTable;
     d.continuation_count = 1;
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &rx), GLTANG_OK);
+    add(d, &rx);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
     d.name = "rxtext";
@@ -943,7 +960,7 @@ struct Types {
     d.resumable_ops = (1u << GLTANG_TYPE_OP_PRINT) | (1u << GLTANG_TYPE_OP_TO_STRING);
     d.continuations = kRxTextTable;
     d.continuation_count = 1;
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &rxtext), GLTANG_OK);
+    add(d, &rxtext);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
     d.name = "gen";
@@ -954,7 +971,7 @@ struct Types {
     d.resumable_ops = 1u << GLTANG_TYPE_OP_ITERATOR_NEXT;
     d.continuations = kGenTable;
     d.continuation_count = 1;
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &gen), GLTANG_OK);
+    add(d, &gen);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
     d.name = "view";
@@ -963,7 +980,7 @@ struct Types {
     d.resumable_ops = 1u << GLTANG_TYPE_OP_CALL;
     d.continuations = kViewTable;
     d.continuation_count = 1;
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &view), GLTANG_OK);
+    add(d, &view);
 
     EXPECT_EQ(gltang_type_registry_add_attribute(registry, GLTANG_KIND_STRING, "apply", attr_apply, nullptr), GLTANG_OK);
 
@@ -976,7 +993,7 @@ struct Types {
     d.resumable_ops = (1u << GLTANG_TYPE_OP_EQUAL) | (1u << GLTANG_TYPE_OP_TO_STRING);
     d.continuations = kEmbTable;
     d.continuation_count = 2;
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &emb), GLTANG_OK);
+    add(d, &emb);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
     d.name = "fwd";
@@ -985,7 +1002,7 @@ struct Types {
     d.resumable_ops = 1u << GLTANG_TYPE_OP_CALL;
     d.continuations = kViewTable;
     d.continuation_count = 1;
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &fwd), GLTANG_OK);
+    add(d, &fwd);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
     d.name = "tprint";
@@ -994,7 +1011,7 @@ struct Types {
     d.resumable_ops = 1u << GLTANG_TYPE_OP_PRINT;
     d.continuations = kViewTable;
     d.continuation_count = 1;
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &tprint), GLTANG_OK);
+    add(d, &tprint);
 
     val_user.type = &val;
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
@@ -1003,7 +1020,7 @@ struct Types {
     d.user = &val_user;
     d.copy_semantics = GLTANG_COPY_VALUE;
     d.copy = val_copy;
-    EXPECT_EQ(gltang_type_registry_add(registry, &d, &val), GLTANG_OK);
+    add(d, &val);
   }
   ~Types() { gltang_type_registry_release(registry); }
   Types(const Types &) = delete;
@@ -2205,27 +2222,160 @@ TEST(ReentryPause, ASnapshotAtAPauseInsideACalleeIsRefusedAndNamesTheType) {
   EXPECT_EQ(gltang_snapshot_refused_type(context.execution), types.req);
 }
 
-TEST(ReentryPause, ASnapshotAtAPauseInsideAResumableNativesCalleeIsRefusedToo) {
-  // No instance of a host-defined type is live here: the pending record alone refuses the image.
-  Types types;
-  Compiled page("use t; function slow(x) { k = 0; while (k < 50) { k = k + 1; } return 41; } r = t.mapn(2, slow); r;\n");
+namespace {
+
+/// The output and result of `source` run to the end in one go, with the types (and their hooks) installed.
+std::string uninterrupted(const Compiled & page) {
+  Types types(true);
+  Context context(page.program);
+  install(context, types);
+  EXPECT_TRUE(context.execute()) << context.describe();
+  return context.raw() + "|" + context.describe();
+}
+
+/// Runs `page` paced by `fuel`; at every pause (or the first, unless `every`), takes an image, restores it into a
+/// new execution with a second set of types, and finishes it there. Answers how many pauses had a record open; every
+/// restored run must answer `expected`.
+size_t restore_at_pauses(const Compiled & page, uint64_t fuel, bool every, const std::string & expected) {
+  Types src_types(true);
+  Config config;
+  config.fuel = fuel;
+  Context src(page.program, config);
+  install(src, src_types);
+  bool finished = src.execute();
+  size_t with_record = 0;
+  for (size_t pause = 1; !finished && src.paused(); ++pause) {
+    const bool open = gltang_vm_test_pending_depth(src.execution) != 0;
+    with_record += open;
+    GLTANG_Snapshot * snapshot = nullptr;
+    EXPECT_EQ(gltang_snapshot_take(src.execution, &snapshot), GLTANG_OK) << "pause " << pause;
+    if (snapshot) {
+      Types dst_types(true);
+      Context dst(page.program);
+      install(dst, dst_types);
+      dst.attach();
+      EXPECT_EQ(gltang_snapshot_restore(dst.execution, snapshot), GLTANG_OK) << "pause " << pause;
+      EXPECT_EQ(gltang_vm_test_pending_depth(dst.execution), gltang_vm_test_pending_depth(src.execution)) << "pause " << pause;
+      EXPECT_TRUE(dst.resume()) << "pause " << pause << ": " << dst.describe();
+      EXPECT_EQ(dst.raw() + "|" + dst.describe(), expected) << "pause " << pause << (open ? " (a record open)" : "");
+      EXPECT_EQ(gltang_vm_test_pending_depth(dst.execution), 0u);
+      gltang_snapshot_release(snapshot);
+    }
+    g_ctx = src.context;  // install() pointed peek at the destination
+    if (!every) {
+      grcore_context_set_fuel(src.context, GRCORE_UNLIMITED);
+      finished = src.resume();
+      break;
+    }
+    finished = src.finished_after_raising(fuel);
+  }
+  EXPECT_TRUE(finished);
+  EXPECT_EQ(src.raw() + "|" + src.describe(), expected) << "the source finishes the same after every take";
+  return with_record;
+}
+
+}  // namespace
+
+TEST(ReentryPause, ASnapshotAtAPauseInsideAResumableNativesCalleeRestoresAndFinishesTheSame) {
+  // No instance of a host-defined type is live here: the record names the native by its library path and name, and
+  // its continuation table by its hash.
+  Compiled page("use t; function slow(x) { k = 0; while (k < 50) { k = k + 1; } return x * 10; } r = t.mapn(2, slow); r;\n");
   ASSERT_TRUE(page.ok());
+  const std::string expected = uninterrupted(page);
+  EXPECT_EQ(expected, "|[0, 10]");
+  EXPECT_GT(restore_at_pauses(page, 20, false, expected), 0u);
+}
+
+TEST(ReentryPause, ASnapshotAtAPauseInsideATypesCalleeRestoresAndFinishesTheSame) {
+  // The record names the type that asked by name, version and table hash; the instance's bytes go through its hooks.
+  Compiled page("use t; function slow() { k = 0; while (k < 50) { k = k + 1; } return 41; } a = t.ops(slow, 0); a + 1;\n");
+  ASSERT_TRUE(page.ok());
+  const std::string expected = uninterrupted(page);
+  EXPECT_GT(restore_at_pauses(page, 20, false, expected), 0u);
+}
+
+TEST(ReentryPause, AnImageAtEveryPauseOfNestedChainedRequestsRestoresToTheSameAnswer) {
+  // Records two deep (a request made inside the callee of another), a chain through a callable instance, and a
+  // sort whose comparator is guest code: an image is taken at every pause and finished in a process of its own.
+  const char * sources[] = {
+    "use t; function sq(x) { return x * x; } function k() { return 5; }\n"
+    "function inner(x) { use t; a = t.mapn(2, sq); return a[1] + k() + x; } r = t.mapn(3, inner); r;\n",
+    "use t; function cmp(a, b) { return a - b; } r = t.sortc([5, 3, 9, 1, 7, 2], cmp); r;\n",
+    "use t; ops = t.ops; function f() { k = 0; while (k < 5) { k = k + 1; } return 41; } a = ops(f, 0); b = ops(f, 0);\n"
+    "[a + 1, a - b, a < 3, a.x, a[2], -a];\n",
+  };
+  for (const char * source : sources) {
+    Compiled page(source);
+    ASSERT_TRUE(page.ok()) << source;
+    const std::string expected = uninterrupted(page);
+    EXPECT_GT(restore_at_pauses(page, 3, true, expected), 3u) << source;
+  }
+}
+
+TEST(ReentryPause, ARestoreIntoADestinationWhoseNativeIsNotResumableOrHasAnotherTableIsRefused) {
+  Compiled page("use t; function slow(x) { k = 0; while (k < 50) { k = k + 1; } return x; } r = t.mapn(2, slow); r;\n");
+  ASSERT_TRUE(page.ok());
+  Types src_types(true);
+  Config config;
+  config.fuel = 20;
+  Context src(page.program, config);
+  install(src, src_types);
+  ASSERT_FALSE(src.execute());
+  ASSERT_TRUE(src.paused());
+  ASSERT_EQ(gltang_vm_test_pending_depth(src.execution), 1u);
+  GLTANG_Snapshot * snapshot = nullptr;
+  ASSERT_EQ(gltang_snapshot_take(src.execution, &snapshot), GLTANG_OK);
+  for (int arm : {0, 1, 2}) {
+    // 0: the destination's mapn is the same (the control); 1: not resumable; 2: resumable with another table.
+    Types dst_types(true);
+    Context dst(page.program);
+    dst.add_native_library();
+    GLTANG_Library * lib = nullptr;
+    ASSERT_EQ(gltang_library_create("t", &lib), GLTANG_OK);
+    ASSERT_EQ(gltang_library_add_native(lib, "mapn", mapn, nullptr), GLTANG_OK);
+    if (arm == 0) {
+      ASSERT_EQ(gltang_library_mark_resumable(lib, "mapn", kMapTable, 1), GLTANG_OK);
+    }
+    else if (arm == 2) {
+      ASSERT_EQ(gltang_library_mark_resumable(lib, "mapn", kSortTable, 1), GLTANG_OK);
+    }
+    ASSERT_EQ(gltang_library_add_library(dst.library(), lib), GLTANG_OK);
+    gltang_library_release(lib);
+    dst.attach();
+    GLTANG_Result r = gltang_snapshot_restore(dst.execution, snapshot);
+    if (arm == 0) {
+      EXPECT_EQ(r, GLTANG_OK);
+      EXPECT_TRUE(dst.resume());
+      EXPECT_EQ(dst.describe(), "[0, 1]");
+    }
+    else {
+      EXPECT_NE(r, GLTANG_OK) << arm;
+      EXPECT_EQ(gltang_vm_test_pending_depth(dst.execution), 0u) << arm;
+    }
+  }
+  gltang_snapshot_release(snapshot);
+  grcore_context_set_fuel(src.context, GRCORE_UNLIMITED);
+  ASSERT_TRUE(src.resume());
+  EXPECT_EQ(src.describe(), "[0, 1]");
+}
+
+TEST(ReentryPause, ATakeWithARequestInFlightIsRefused) {
+  // A host callback calls take from inside the request it made: the record is open and its callee has not started.
+  // (A host callback cannot take at all: the execution is in host code. This checks the state guard directly.)
+  Types types(true);
+  Compiled page("use t; i = 0; while (true) { i = i + 1; }\n");
   Config config;
   config.fuel = 20;
   Context context(page.program, config);
-  ASSERT_TRUE(context.ok());
   install(context, types);
   ASSERT_FALSE(context.execute());
   ASSERT_TRUE(context.paused());
-  EXPECT_EQ(gltang_vm_test_pending_depth(context.execution), 1u);
   GLTANG_Snapshot * snapshot = nullptr;
-  EXPECT_EQ(gltang_snapshot_take(context.execution, &snapshot), GLTANG_ERR_UNSUPPORTED);
-  EXPECT_EQ(snapshot, nullptr);
-  EXPECT_EQ(gltang_snapshot_refused_type(context.execution), nullptr) << "a native has no type to name";
-  // Finishing the run leaves nothing pending, and the next snapshot is not refused for it.
-  grcore_context_set_fuel(context.context, GRCORE_UNLIMITED);
-  ASSERT_TRUE(context.resume());
-  EXPECT_EQ(gltang_vm_test_pending_depth(context.execution), 0u);
+  gltang_vm_test_set_request_made(context.execution, true);
+  EXPECT_EQ(gltang_snapshot_take(context.execution, &snapshot), GLTANG_ERR_INVALID);
+  gltang_vm_test_set_request_made(context.execution, false);
+  EXPECT_EQ(gltang_snapshot_take(context.execution, &snapshot), GLTANG_OK);
+  gltang_snapshot_release(snapshot);
 }
 
 TEST(ReentryPause, ARunOfAFixtureWithAnOldDescriptorSizeWorksAndNothingIsResumable) {
@@ -2386,14 +2536,14 @@ TEST(ReentryUnwind, ATemplatesOwnBudgetEndingInsideAChainLetsGoOfEveryRecordWhos
 
 TEST(ReentryReader, AnInspectorReadingAValueFromInsideACallbackRunsNoCallbackOfItsType) {
   // A debugger at a poll inside a callback reads a value through the engine's inspector. emb's `to_string` would ask
-  // for f, which no instruction could continue; the inspector renders into a buffer sink, which never runs a type's
-  // callback (it shows the type's name), so nothing is asked, nested or suspended, from a resumable native (whose body
-  // runs at an instruction that suspends) or an opaque one.
+  // for f, which no instruction could continue; the inspector never runs a type's callback (it shows the type's name
+  // and its slots, emb having no `inspect`), so nothing is asked, nested or suspended, from a resumable native (whose
+  // body runs at an instruction that suspends) or an opaque one.
   for (const char * native : {"peek", "peekplain"}) {
     Scenario sc = scenario(std::string("use t; function f() { print(\"RAN\"); return 41; } a = t.emb(f); r = t.") + native + "(a); print(\"|\"); r;\n");
     Result r = go(sc, 0);
     EXPECT_EQ(r.out.raw, "|") << native << ": f never ran";
-    EXPECT_EQ(r.out.result, "Custom: emb") << native;
+    EXPECT_EQ(r.out.result, "Custom: emb [Function(0)]") << native;
     EXPECT_EQ(r.pending_depth, 0u) << native;
     EXPECT_EQ(r.suspended, 0u) << native;
     EXPECT_EQ(r.nested, 0u) << native;

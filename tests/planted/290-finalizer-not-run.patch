@@ -4,10 +4,10 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -207,7 +207,7 @@
-   // touched, and nothing is allocated in the heap. The instance's ID is already forgotten.
-   GLTANG_CustomObject * custom = payload;
-   const GLTANG_Type * type = custom->type;
+@@ -212,7 +212,7 @@
+     // holds no registry.
+     return;
+   }
 -  type->descriptor.finalizer(type->descriptor.user, gltang_custom_bytes(custom), type->descriptor.byte_count);
 +  /* planted: the finalizer is not run */
    // Last: the registry holds the type, its descriptor and the module the finalizer is in. This can be the last
