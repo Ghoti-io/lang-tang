@@ -23,6 +23,7 @@
 
 #include "exec_harness.h"
 #include "observer.h"
+#include "oracle/host_fixture.h"
 #include "oracle/oracle.h"
 #include "test_helpers.h"
 
@@ -145,8 +146,10 @@ inline const char * no_compiled_calls_reason() {
 /// `compiled_calls`, when given, is increased by the calls between compiled functions the run made. `fuel` is the budget and `jit_threshold` the tier-up threshold (-1: the
 /// environment's, then the library's, 0: off, 1: every function at its first
 /// poll); a run that spends the fuel, or is unwound with the limit, is `paused`. A program that does not compile is `reject`.
+/// Runs a program to its verdict. `host` gives it the host fixture
+/// (host_fixture.h): the library `h` and the type `point`.
 inline Verdict lang_tang_run(const std::string & source, bool script, uint64_t fuel = kDifferentialFuel, long jit_threshold = -1,
-    uint64_t * compiled_calls = nullptr) {
+    uint64_t * compiled_calls = nullptr, bool host = false) {
   tt::Compiled compiled(source, script ? tt::Mode::Script : tt::Mode::Template, "program.tang");
   if (compiled.result == GLTANG_ERR_FORMAT) {
     return Verdict::reject();
@@ -161,6 +164,9 @@ inline Verdict lang_tang_run(const std::string & source, bool script, uint64_t f
   tt::Context context(compiled.program, config);
   if (!context.ok()) {
     throw std::runtime_error("lang-tang could not make a context");
+  }
+  if (host) {
+    host::install(context.library(), context.execution);
   }
   context.attach();
   GRCORE_Result r = grcore_run(context.context, gltang_execution_entry, context.execution, &context.outcome);

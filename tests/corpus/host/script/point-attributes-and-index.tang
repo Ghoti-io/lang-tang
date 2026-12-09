@@ -1,0 +1,1 @@
+use h; p = h.point(1, 2); print(p.x); print("|"); print(p.y); print("|"); print(p[0]); print("|"); print(p[1]); print("|"); print(p.x + p[1]); p.y;

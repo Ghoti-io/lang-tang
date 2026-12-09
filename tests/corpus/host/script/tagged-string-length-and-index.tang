@@ -1,0 +1,1 @@
+use h; print(h.markup.length); print("|"); print(h.markup[0]); print("|"); print(h.plain[1:3]); print("|"); print(h.markup as string); h.query.length;

@@ -1,0 +1,1 @@
+use h; a = []; for (i = 0; i < 3; i += 1) { a[a.size] = h.point(i, -i); } print(a); print("|"); print(a[2].y); print("|"); print(a.size); a;

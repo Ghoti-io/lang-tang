@@ -1885,6 +1885,41 @@ reject-* files are run too (both engines must refuse them), the files the
 compiler refuses are listed with the reason (`kCompileRefused`), and a file that
 diverges is a ledger row and never a skip.
 
+### The host differential
+
+The comparison above gives each engine its default libraries and nothing else,
+so it never reaches what a host builds. The host differential (CAP-13 of the
+host-extensibility work) does. One fixture is built twice: in ctang through its
+own seam (`oracle_ctang host-script|host-template FILE`: a library callback per
+member, native functions, and a value type with its own vtable), and in
+lang-tang through the public embedding API (`tests/oracle/host_fixture.h`: a
+library of values and natives, and a type descriptor). It is the library `h`:
+
+- scalars `answer`, `ratio`, `yes`, `none`;
+- one string of each of the five encodings (`plain` trusted, `markup` html,
+  `query` percent, `attr` html attribute, `script` javascript), each holding
+  the characters its encoder changes;
+- a host-built array and map, `list` and `dict`, holding html strings;
+- natives `add`, `join` (keeps both operands' tags), `tagged` (a string with
+  the tag the program names), `point` and `echo` (returns any value);
+- the type `point`: it prints as `<x,y>` tagged html, is `P(x,y)` (trusted) as
+  a string and inside a container's text, and has `.x`, `.y`, `[0]`, `[1]`,
+  `+`, unary `-`, `==`, `!=` and truthiness. Anything else is declined, so the
+  engine's own refusal answers.
+
+The programs under `tests/corpus/host/` read these leaves and print them, so
+the output comparison, which is of rendered bytes, compares every tag too. They
+run interpreted and again compiled at the first poll, and are judged against
+this ledger like every other corpus file: a difference is a row naming the
+file. `Oracle.TheHostDifferentialSeesAFixtureThatOneSideLacks` is the control:
+a host program run in ctang without the fixture, and one html leaf rendered as
+trusted on one side, must each fail naming the file.
+
+The fixture found one defect in ctang's seam, which no ctang test had reached
+because none defines a host library or type (D-058): a library value made with
+`gta_computed_value_library_create` reads an uninitialised member table. The
+ctang fixture builds `h` as ctang's own libraries are built instead.
+
 ### The execution corpus
 
 555 files under `tests/corpus/` (147 before): 485 that both engines run to the

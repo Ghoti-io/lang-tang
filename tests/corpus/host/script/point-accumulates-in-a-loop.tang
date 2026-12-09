@@ -1,0 +1,1 @@
+use h; sum = h.point(0, 0); for (i = 0; i < 6; i += 1) { sum = sum + h.point(i, 1); } print(sum); print("|"); print(sum.x * 10 + sum.y); sum.x;

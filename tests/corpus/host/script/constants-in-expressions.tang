@@ -1,0 +1,1 @@
+use h; print(h.answer * 2 + h.ratio); print("|"); print(h.yes && h.none); print("|"); print(h.none == null); print("|"); print(h.answer > 40 ? "big" : "small"); h.ratio;

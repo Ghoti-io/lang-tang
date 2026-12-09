@@ -1,0 +1,1 @@
+use h; function f(a, b) { return a + b; } function g(p) { return p.x * p.y; } r = f(h.point(1, 1), h.point(2, 3)); print(r); print("|"); print(g(r)); g(h.point(4, 5));

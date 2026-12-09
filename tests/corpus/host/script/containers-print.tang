@@ -1,0 +1,1 @@
+use h; print(h.list); print("|"); print(h.list[1]); print("|"); print(h.dict["s"]); print("|"); print(h.dict["k"] + 1); print("|"); print(h.list.size); h.list;

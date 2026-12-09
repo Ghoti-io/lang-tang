@@ -1,0 +1,1 @@
+use h; print(h.echo(h.list)); print("|"); print(h.echo(h.point(5, 6)).x); print("|"); print(h.echo(null)); print("|"); print(h.echo(h.dict)["s"]); h.echo(h.ratio);

@@ -1,0 +1,1 @@
+use h; a = h.list; a[0] = 9; print(a); print("|"); print(h.list); print("|"); m = h.dict; m["k"] = 0; print(m["k"]); print("|"); print(h.dict["k"]); h.list;

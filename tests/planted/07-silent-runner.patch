@@ -4,7 +4,7 @@
 #
 --- a/tests/oracle/oracle_ctang.c
 +++ b/tests/oracle/oracle_ctang.c
-@@ -230,6 +230,10 @@
+@@ -595,6 +595,10 @@
  }
  
  int main(int argc, char * argv[]) {
@@ -14,4 +14,4 @@
 +  return 0;
    bool run = false;
    bool script = false;
-   if (argc == 3) {
+   bool host = false;

@@ -1,0 +1,1 @@
+use h; m = {p: h.point(7, 8)}; print(m.p); print("|"); print(m["p"].y); print("|"); print(m); m.p.x;

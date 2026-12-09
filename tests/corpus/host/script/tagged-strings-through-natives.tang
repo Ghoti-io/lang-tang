@@ -1,0 +1,1 @@
+use h; print(h.join(h.markup, h.plain)); print("|"); print(h.join(h.query, h.script)); print("|"); for (i = 0; i < 5; i += 1) { print(h.tagged("<a b>&", i)); print("|"); } print(h.echo(h.markup)); h.join(h.attr, h.markup);

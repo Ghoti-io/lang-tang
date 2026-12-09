@@ -1,0 +1,1 @@
+use h; p = h.point(1, 2); print(p); print("|"); print(p as string); print("|"); print([p, h.point(3, 4)]); print("|"); print("at " + (p as string)); p as string;

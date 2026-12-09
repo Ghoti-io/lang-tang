@@ -1,0 +1,1 @@
+use h; print(h.answer); print("|"); print(h.ratio); print("|"); print(h.yes); print("|"); print(h.none); print("|"); h.answer + 1;

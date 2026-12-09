@@ -1,0 +1,15 @@
+# 399 library-string-loses-its-tag
+# defect: a string a host adds to a library is stored trusted whatever tag it was given, so an html leaf prints unescaped
+# caught by: the host differential (testOracle: the host corpus run with the fixture in both engines)
+#
+--- a/src/library/library.c
++++ b/src/library/library.c
+@@ -235,7 +235,7 @@ GLTANG_Result gltang_library_add_string(GLTANG_Library * library, const char * n
+   }
+   member->kind = GLTANG_MEMBER_STRING;
+   member->length = length;
+-  member->encoding = encoding;
++  member->encoding = GLTANG_UNICODE_STRING_TYPE_TRUSTED;  /* planted: a library string loses its tag */
+   return member_commit(library);
+ }
+ 

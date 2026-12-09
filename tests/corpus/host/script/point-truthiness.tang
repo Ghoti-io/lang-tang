@@ -1,0 +1,1 @@
+use h; if (h.point(0, 0)) { print("t"); } else { print("f"); } print("|"); print(!h.point(1, 0)); print("|"); print(h.point(0, 1) ? "t" : "f"); print("|"); print(h.point(0, 0) || "or"); h.point(2, 0) && 5;

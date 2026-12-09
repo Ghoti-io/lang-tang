@@ -1,0 +1,1 @@
+use h; p = h.point(1, 2); print(p + 1); print("|"); print(1 + p); print("|"); print(p * 2); p - p;

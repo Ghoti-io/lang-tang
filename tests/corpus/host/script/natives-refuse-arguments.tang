@@ -1,0 +1,1 @@
+use h; print(h.add(1)); print("|"); print(h.add(1, "x")); print("|"); print(h.point(1)); print("|"); print(h.tagged("x", 9)); print("|"); print(h.join(1, 2)); h.point("a", 2);

@@ -1,0 +1,1 @@
+<% use h; %><ul><% for (i = 0; i < 3; i += 1) { p = h.point(i, i * 2); %><li><%= p %>=<%= p as string %></li><% } %></ul>

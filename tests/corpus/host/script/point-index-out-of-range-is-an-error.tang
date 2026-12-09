@@ -1,0 +1,1 @@
+use h; p = h.point(1, 2); print(p[2]); print("|"); print(p["x"]); p[5];

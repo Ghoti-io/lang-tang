@@ -16,6 +16,13 @@
  *    fails, naming the file; a `recorded` row naming a file that agrees is
  *    stale and fails.
  *
+ * The host differential (CAP-13) runs the corpus under tests/corpus/host with
+ * the host fixture on both sides: the library `h` and the type `point`, built
+ * through lang-tang's descriptor (oracle/host_fixture.h) and through ctang's
+ * library callbacks and a value vtable (oracle_ctang.c's host modes). Its
+ * programs read the fixture's leaves and print them, so the comparison of the
+ * rendered output is a comparison of the string tags as well.
+ *
  * The runner is named by GLTANG_ORACLE_RUNNER, which `make test-oracle` sets
  * after it has checked that ctang exists. An unset variable is a failure, not
  * a skip.
@@ -32,6 +39,7 @@
 namespace {
 
 const std::string kCorpus = std::string(GLTANG_TEST_DATA) + "/corpus";
+const std::string kHostCorpus = kCorpus + "/host";
 const std::string kLedger = std::string(GLTANG_TEST_DATA) + "/../documentation/divergence-ledger.md";
 
 /// How long ctang may take on one program before the harness kills it. A
@@ -236,11 +244,112 @@ TEST(Oracle, LangTangAndCtangRunEveryCorpusFileToTheSameOutputAndResultOrALedger
       continue;
     }
     for (const auto & f : row.corpus) {
+      if (f.compare(0, 5, "host/") == 0) {
+        continue;  // the host differential's, which checks it
+      }
       EXPECT_TRUE(ran.count(f)) << row.id << " names " << f << ", which the execution differential does not run";
     }
   }
   std::printf("  execution oracle: %zu files, %zu run by both, %zu refused by both, %zu agree, %zu recorded divergences, %zu lang-tang paused, %zu ctang killed\n",
       entries.size(), executed, refused, j.agreed, j.recorded.size(), paused, killed);
+}
+
+TEST(Oracle, WithTheHostFixtureOnBothSidesEveryHostCorpusFileAgreesOrALedgerRowRecordsWhy) {
+  const char * runner = runner_or_fail();
+  ASSERT_NE(runner, nullptr) << "GLTANG_ORACLE_RUNNER is not set; run this through `make test-oracle`";
+  oracle::Ledger ledger = oracle::parse_ledger(oracle::read_text_file(kLedger), kCorpus);
+  ASSERT_TRUE(ledger.valid());
+
+  std::vector<oracle::Entry> entries;
+  size_t printed = 0;
+  for (const auto & file : oracle::list_corpus(kHostCorpus)) {
+    bool script = file.compare(0, 7, "script/") == 0;
+    std::string path = kHostCorpus + "/" + file;
+    oracle::Entry e;
+    e.file = "host/" + file;
+    e.lang_tang = oracle::lang_tang_run(read_file(path), script, oracle::kDifferentialFuel, -1, nullptr, true);
+    e.ctang = oracle::ctang_run_verdict(runner, script ? "host-script" : "host-template", path, kCtangTimeoutMs);
+    // Every host program runs to its end in both engines: a refusal, a pause
+    // or a kill here is a broken program or fixture, not a comparison.
+    EXPECT_EQ(e.lang_tang.kind, oracle::Kind::Output) << e.file << ": lang-tang " << e.lang_tang.str();
+    EXPECT_EQ(e.ctang.kind, oracle::Kind::Output) << e.file << ": ctang " << e.ctang.str();
+    printed += e.lang_tang.kind == oracle::Kind::Output && !e.lang_tang.output.empty();
+    entries.push_back(e);
+  }
+  // The floor: the corpus is the comparison, so a corpus that shrank (or a
+  // listing that found nothing) must fail rather than agree about nothing.
+  EXPECT_GE(entries.size(), 26u) << "the host corpus must hold at least 26 programs";
+  EXPECT_GE(printed + 1, entries.size()) << "every host program but the one whose result is a point prints what it reads";
+
+  oracle::Judgement j = oracle::judge(entries, ledger);
+  for (const auto & f : j.failures) {
+    ADD_FAILURE() << "with the host fixture: " << f;
+  }
+
+  // Compiled at the first poll: an operation on a point, a native call and a
+  // host string reached from compiled code must answer as the interpreter's do.
+  std::vector<oracle::Entry> compiled;
+  uint64_t compiled_calls = 0;
+  for (const auto & e : entries) {
+    bool script = e.file.compare(5, 7, "script/") == 0;
+    oracle::Entry c = e;
+    c.lang_tang = oracle::lang_tang_run(read_file(kCorpus + "/" + e.file), script, oracle::kDifferentialFuel, 1, &compiled_calls, true);
+    compiled.push_back(c);
+  }
+  oracle::Judgement jc = oracle::judge(compiled, ledger);
+  for (const auto & f : jc.failures) {
+    ADD_FAILURE() << "with the host fixture, compiled at the first poll: " << f;
+  }
+  EXPECT_EQ(jc.agreed, j.agreed) << "the compiled run agrees with ctang on exactly the host files the interpreted one does";
+
+  // A row's host files must be run here, or it could never go stale.
+  std::set<std::string> ran;
+  for (const auto & e : entries) {
+    ran.insert(e.file);
+  }
+  for (const auto & row : ledger.rows) {
+    for (const auto & f : row.corpus) {
+      if (row.status == "recorded" && f.compare(0, 5, "host/") == 0) {
+        EXPECT_TRUE(ran.count(f)) << row.id << " names " << f << ", which the host differential does not run";
+      }
+    }
+  }
+  std::printf("  host oracle: %zu files, %zu agree, %zu recorded divergences, %llu compiled calls at the first poll\n", entries.size(), j.agreed,
+      j.recorded.size(), (unsigned long long)compiled_calls);
+}
+
+TEST(Oracle, TheHostDifferentialSeesAFixtureThatOneSideLacks) {
+  // The control of the test above: the same host program with the fixture on
+  // one side only. Without its library ctang binds `h` to nothing, so every
+  // leaf the program prints is missing, and the judge must name the file. The
+  // fixture on the ctang side is also seen to be used: its host mode prints
+  // what the plain mode cannot.
+  const char * runner = runner_or_fail();
+  ASSERT_NE(runner, nullptr);
+  std::string file = "host/script/tagged-strings-print.tang";
+  std::string path = kCorpus + "/" + file;
+  oracle::Verdict ours = oracle::lang_tang_run(read_file(path), true, oracle::kDifferentialFuel, -1, nullptr, true);
+  oracle::Verdict theirs = oracle::ctang_run_verdict(runner, "host-script", path, kCtangTimeoutMs);
+  oracle::Verdict bare = oracle::ctang_run_verdict(runner, "run-script", path, kCtangTimeoutMs);
+  ASSERT_EQ(ours.kind, oracle::Kind::Output) << ours.str();
+  ASSERT_TRUE(oracle::agree(ours, theirs)) << ours.str() << " vs " << theirs.str();
+  ASSERT_NE(theirs.output, bare.output) << "ctang printed the same with and without the fixture";
+  ASSERT_NE(ours.output.find("&lt;i&gt;&amp;"), std::string::npos) << "the html-tagged leaf was not encoded: " << ours.str();
+
+  oracle::Ledger none = oracle::parse_ledger(
+      "| id | category | status | ref | corpus | resolved-by | summary |\n| --- | --- | --- | --- | --- | --- | --- |\n"
+      "| D-001 | limit | recorded | - | - | 9 | x |\n", kCorpus);
+  oracle::Judgement j = oracle::judge({{file, ours, bare}}, none);
+  ASSERT_FALSE(j.ok());
+  EXPECT_NE(j.failures[0].find(file), std::string::npos);
+
+  // And a tag lost on one side: the same text, trusted rather than html.
+  oracle::Verdict untagged = ours;
+  size_t at = untagged.output.find("&lt;i&gt;&amp;");
+  untagged.output.replace(at, 14, "<i>&");
+  oracle::Judgement jt = oracle::judge({{file, untagged, theirs}}, none);
+  ASSERT_FALSE(jt.ok());
+  EXPECT_NE(jt.failures[0].find(file), std::string::npos);
 }
 
 TEST(Oracle, TheComparisonSeesAMutatedParseVerdict) {
