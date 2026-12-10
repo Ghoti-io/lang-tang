@@ -2317,8 +2317,8 @@ static void emit_add_fused(Ctx * c, uint32_t i, uint32_t d, uint32_t end) {
 
 /**
  * The slow path of an operation compiled code does inline (an operator, unary minus, a test of truth),
- * whose guards go to `slow` instead of exiting (`guard_to`): an operand at `pa` or `pb` (UINT32_MAX for
- * none) that is a host-defined value goes on to its helper, in the block left current; anything else is
+ * whose guards go to `slow` instead of exiting (`guard_to`): the operand at `pa`
+ * that is a host-defined value goes on to its helper, in the block left current; anything else is
  * the exit those guards were before, at the operation with nothing of it done. The exit is at a native
  * site (the helper's), so it says that it is a guard's and counts (gltang_jit_note_operand_guard), as an
  * exit at the helper of `+` does.
@@ -2329,12 +2329,12 @@ static void begin_slow_path(Ctx * c, GRJIT_BlockId * slow) {
   c->guard_to_on = true;
 }
 
-static void slow_custom_or_exit(Ctx * c, uint32_t i, uint32_t d, uint32_t pa, uint32_t pb) {
+static void slow_custom_or_exit(Ctx * c, uint32_t i, uint32_t d, uint32_t pa) {
   GRJIT_BlockId custom = 0, other = 0;
-  GRJIT_Operand args[2] = {V(c->stack[pa]), pb == UINT32_MAX ? I(0) : V(c->stack[pb])};
+  GRJIT_Operand args[1] = {V(c->stack[pa])};
   flush_cost(c);
-  B(grjit_builder_call(c->b, c->tmp[TMP_R], (uint64_t)(uintptr_t)gltang_jit_any_custom, GRJIT_CALL_NO_GC,
-      GRCORE_SITE_GC_POINT_CALL, args, 2, (GRCORE_PollIdentity){0, 0, 0}, NULL, 0));
+  B(grjit_builder_call(c->b, c->tmp[TMP_R], (uint64_t)(uintptr_t)gltang_jit_is_custom, GRJIT_CALL_NO_GC,
+      GRCORE_SITE_GC_POINT_CALL, args, 1, (GRCORE_PollIdentity){0, 0, 0}, NULL, 0));
   new_block(c, &custom);
   new_block(c, &other);
   B(grjit_builder_br_if(c->b, V(c->tmp[TMP_R]), custom, other));
@@ -2391,7 +2391,7 @@ static void emit_raw_native(Ctx * c, uint32_t i, uint32_t d, GLTANG_Opcode op, b
 /** The slow path of a binary operation beside a raw float (one_raw): a host-defined value goes to the raw helper, anything else exits. */
 static void emit_raw_helper(Ctx * c, uint32_t i, uint32_t d, GLTANG_Opcode op, bool raw_result) {
   const uint32_t ref_pos = c->sk[d - 2u] == KIND_F64 ? d - 1u : d - 2u;
-  slow_custom_or_exit(c, i, d, ref_pos, UINT32_MAX);
+  slow_custom_or_exit(c, i, d, ref_pos);
   emit_raw_native(c, i, d, op, raw_result);
 }
 
@@ -2415,10 +2415,10 @@ static void end_raw_slow_path(Ctx * c, uint32_t i, uint32_t d, GLTANG_Opcode op,
 static void emit_raw_mod(Ctx * c, uint32_t i, uint32_t d) {
   GRJIT_BlockId custom = 0, other = 0;
   const uint32_t ref_pos = c->sk[d - 2u] == KIND_F64 ? d - 1u : d - 2u;
-  GRJIT_Operand args[2] = {V(c->stack[ref_pos]), I(0)};
+  GRJIT_Operand args[1] = {V(c->stack[ref_pos])};
   flush_cost(c);
-  B(grjit_builder_call(c->b, c->tmp[TMP_R], (uint64_t)(uintptr_t)gltang_jit_any_custom, GRJIT_CALL_NO_GC,
-      GRCORE_SITE_GC_POINT_CALL, args, 2, (GRCORE_PollIdentity){0, 0, 0}, NULL, 0));
+  B(grjit_builder_call(c->b, c->tmp[TMP_R], (uint64_t)(uintptr_t)gltang_jit_is_custom, GRJIT_CALL_NO_GC,
+      GRCORE_SITE_GC_POINT_CALL, args, 1, (GRCORE_PollIdentity){0, 0, 0}, NULL, 0));
   new_block(c, &custom);
   new_block(c, &other);
   B(grjit_builder_br_if(c->b, V(c->tmp[TMP_R]), custom, other));
@@ -2467,12 +2467,12 @@ static void emit_value_call(Ctx * c, uint32_t i, uint32_t d, uint32_t n) {
 static void emit_set(Ctx * c, uint32_t i, uint32_t d, GLTANG_Opcode op, uint32_t a) {
   GRJIT_VReg * T = c->stack;
   if (op == GLTANG_OP_SET_INDEX) {
-    slow_custom_or_exit(c, i, d, d - 3u, UINT32_MAX);
+    slow_custom_or_exit(c, i, d, d - 3u);
     GRJIT_Operand args[4] = {I((int64_t)(a & 1u)), V(T[d - 3u]), V(T[d - 2u]), V(T[d - 1u])};
     emit_native(c, i, d, GLTANG_JIT_NATIVE_SET_INDEX, args, 4, T[d - 3u], d - 2u);  // the thunk charges the fuel
   }
   else {
-    slow_custom_or_exit(c, i, d, d - 2u, UINT32_MAX);
+    slow_custom_or_exit(c, i, d, d - 2u);
     GRJIT_Operand args[3] = {I((int64_t)a), V(T[d - 2u]), V(T[d - 1u])};
     emit_native(c, i, d, GLTANG_JIT_NATIVE_SET_ATTR, args, 3, T[d - 2u], d - 1u);
   }
@@ -3042,7 +3042,7 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
           new_block(c, &join);
           branch_to(c, join);
           set_block(c, slow);
-          slow_custom_or_exit(c, i, d, d - 1u, UINT32_MAX);
+          slow_custom_or_exit(c, i, d, d - 1u);
           GRJIT_Operand args[1] = {V(T[d - 1u])};
           emit_native(c, i, d, GLTANG_JIT_NATIVE_NEG, args, 1, T[d - 1u], d);  // the thunk charges the fuel
           branch_to(c, join);
@@ -3071,7 +3071,7 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
         new_block(c, &join);
         branch_to(c, join);
         set_block(c, slow);
-        slow_custom_or_exit(c, i, d, d - 1u, UINT32_MAX);
+        slow_custom_or_exit(c, i, d, d - 1u);
         GRJIT_Operand args[2] = {I((int64_t)op), V(T[d - 1u])};
         emit_native(c, i, d, GLTANG_JIT_NATIVE_TRUTH, args, 2, T[d - 1u], d);  // the thunk charges the fuel
         branch_to(c, join);
@@ -3329,7 +3329,7 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
           new_block(c, &join);
           branch_to(c, join);
           set_block(c, slow);
-          slow_custom_or_exit(c, i, d, d - 1u, UINT32_MAX);
+          slow_custom_or_exit(c, i, d, d - 1u);
           GRJIT_Operand args[1] = {V(T[d - 1u])};
           emit_native_state(c, i, d, GLTANG_JIT_NATIVE_CAST_FLOAT, args, 1, T[d - 1u], d, true, d - 1u);  // the thunk charges the fuel
           B(grjit_builder_load(c->b, c->stack_f[d - 1u], T[d - 1u], (int32_t)offsetof(GLTANG_FloatObject, value), 64, false));
@@ -3419,7 +3419,7 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
       c->open = false;
       if (slow_path) {
         set_block(c, slow);
-        slow_custom_or_exit(c, i, d, d - 1u, UINT32_MAX);
+        slow_custom_or_exit(c, i, d, d - 1u);
         GRJIT_Operand args[2] = {I((int64_t)op), V(T[d - 1u])};
         // `AND` keeps its answer in the operand's slot (the jump's value: the instance, or the error its
         // type answered); the others only test it, and the instance stays where `OR`'s jump wants it.

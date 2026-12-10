@@ -6,13 +6,12 @@
 #
 --- a/src/jit/helpers.c
 +++ b/src/jit/helpers.c
-@@ -62,7 +62,9 @@
+@@ -62,7 +62,8 @@
  }
  
- uint64_t gltang_jit_any_custom(uint64_t a, uint64_t b) {
--  return gltang_v_is_custom(a) || gltang_v_is_custom(b);
-+  (void)a;
-+  (void)b;
+ uint64_t gltang_jit_is_custom(uint64_t v) {
+-  return gltang_v_is_custom(v);
++  (void)v;
 +  return 1;  /* planted: every operand is given to the helper */
  }
  

@@ -198,7 +198,7 @@
 #   173 the interpreter's frame does not stand at a slice while it runs   the long operations, the identity of every poll   (testJit_templates)
 #   174 the compiled attribute of a value does not stand while it runs   the long operations' retag and render, the identity of every poll   (testJit_templates)
 #   175 the compiled index does not stand while it runs   the long operations' grapheme index, the identity of every poll   (testJit_templates)
-#   176 the one test of a compiled operation's operands reads only the left one   the reflected programs of the custom-type corpus   (testJit_custom)
+#   176 the helper of a compiled binary operator tests only its left operand for a host-defined value   the inline-cache sites of reflected operations   (testJit_custom)
 #   177 `apply_kinds` has no entry for INDEX and SLICE   the opcode policy over both kind tables   (testJit_floats)
 #   (178, the interpreter standing at an operator of two numbers, is retired: since story 4b a stand
 #    lasts only its operation's call and writes nothing unless a poll happens inside it, and an
@@ -755,7 +755,7 @@ run_test() {
       if [ "$ra" -eq 0 ] && [ "$rb" -eq 0 ]; then exit 0; fi
       exit 0 ;;
     68-*|69-*|70-*|71-*|72-*|76-*|77-*|78-*|81-*|82-*|192-*|193-*|194-*|195-*|196-*|197-*)
-      sel=jit-intdiv-div3; case "$1" in 69-*) sel=steady-float-cmp ;; 70-*) sel=float-entry-cast-L1 ;; 71-*) sel=jit-float-cmp ;; 72-*) sel=steady-float-exit-str ;; 76-*) sel=steady-float-return-L1 ;; 77-*) sel=float-return-L0 ;; 78-*) sel=steady-float-entry-int-L1 ;; 81-*) sel=float-caller-declined ;; 82-*) sel=float-arg-L0 ;; 192-*) sel=steady-template-compiled-warm-call ;; 193-*|194-*|195-*) sel=steady-template-rows-compiled-per-row ;; 196-*) sel=steady-template-float-print-compiled-warm-call ;; 197-*) sel=steady-template-float-label-compiled-warm-call ;; esac
+      sel=jit-intdiv-div3; case "$1" in 69-*) sel=steady-float-cmp ;; 70-*) sel=float-entry-cast-L1 ;; 71-*) sel=jit-float-cmp ;; 72-*) sel=steady-counted-exit-neg-str ;; 76-*) sel=steady-float-return-L1 ;; 77-*) sel=float-return-L0 ;; 78-*) sel=steady-float-entry-int-L1 ;; 81-*) sel=float-caller-declined ;; 82-*) sel=float-arg-L0 ;; 192-*) sel=steady-template-compiled-warm-call ;; 193-*|194-*|195-*) sel=steady-template-rows-compiled-per-row ;; 196-*) sel=steady-template-float-print-compiled-warm-call ;; 197-*) sel=steady-template-float-label-compiled-warm-call ;; esac
       (cd "$WORK" && env LD_LIBRARY_PATH="$LDPATH" timeout 170 ./build/linux/$TREE/apps/bench/bench --smoke --only "$sel") ;;
     11-*)
       (cd "$WORK" && env LD_LIBRARY_PATH="$LDPATH" timeout 170 ./build/linux/$TREE/apps/testSnapshot --gtest_brief=1 --gtest_filter='Snapshot.NoHostAddress*') ;;
@@ -1095,7 +1095,8 @@ name_of_test() {
     166-*) echo "testJit_templates (the error result a variable holds: not lost, not recorded)" ;;
     167-*) echo "testJit_templates (the template call that ends a run: the position it ends with)" ;;
     168-*) echo "testJit_templates under relocation torture" ;;
-    169-*|176-*) echo "testJit_custom (the corpus's operations on instances with no exit; an operand that is no instance keeps its exit)" ;;
+    169-*) echo "testJit_custom (the corpus's operations on instances with no exit; an operand that is no instance keeps its exit)" ;;
+    176-*) echo "testJit_custom (the inline-cache misses and hits at the site of a reflected operation)" ;;
     170-*|173-*|174-*|175-*) echo "testJit_templates (the long operations: the identity of every poll)" ;;
     177-*) echo "testJit_floats (the opcode policy over both kind tables)" ;;
     198-*) echo "testJit_templates (the poll identities located to their lines, each tier on its own)" ;;

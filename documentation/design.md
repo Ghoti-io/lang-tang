@@ -2359,7 +2359,7 @@ breaks nothing as not caught. Observed:
 | 173 interpreted-slice-not-at-the-slice | the interpreter's `SLICE` neither saves its position nor stands | the long concatenation and slice (`testJit_templates`) | the identity of a poll inside the slice differs from compiled code's |
 | 174 compiled-attribute-identity-not-set | the value `ATTR` thunk does not stand | the long operations' retag and render (`testJit_templates`) | the identity of a poll inside the retag differs |
 | 175 compiled-index-identity-not-set | the `INDEX` thunk does not stand | the long operations' grapheme index (`testJit_templates`) | the identity of a poll inside the substring differs |
-| 176 add-tests-only-its-left-operand | the one test of both operands before a compiled `+`'s slow path (`gltang_jit_operands_custom`, story 4e) tests only the left | the host-defined operand's "right of +" row (`testJit_templates`) | f's counted exits are 0, not 3, and the helper is called |
+| 176 custom-test-reads-only-the-left-operand | the helper every compiled binary operator past its inline path calls (`binary`, `natives.c`) tests only its left operand for a host-defined value (it was the test before a compiled `+`'s slow path, story 4e, until every binary operator called the interpreter's past its inline path) | the inline-cache test of the custom-type corpus (`testJit_custom`) | `1 + m` is the interpreter's operator: the reflected site counts no miss or hit |
 | 177 apply-kinds-misses-index-and-slice | `apply_kinds` has no entry for `INDEX` and `SLICE` | the opcode policy over both kind tables (`testJit_floats`) | the two opcodes flow on with no known effect on the kinds |
 | 178 interpreter-stands-at-every-operator (retired) | the interpreter stood at a binary operator on two numbers too | was the memory sweep after number operators (`testJit_templates`) | retired by story 4b: a stand lasts only its operation's call and writes nothing unless a poll happens inside it, and an operator of two numbers never polls inside, so the defect cannot reach a later poll; run once more and not caught, as expected, then removed |
 | 179 literal-elements-not-live | a literal's elements are left out of the frame state of its allocating call and stored from plain-word copies | the literal of fresh strings under torture, verify and a moving stack (`testJit_templates`) | the strings read back differ from the interpreter's |
@@ -3381,7 +3381,7 @@ four places, each repaired where it was paid by code that is not a template op:
 - *`+`'s slow path in every compiled function that adds* (`fcc31e0`): the test that neither operand is
   a host-defined value was two inline tests, four blocks and two exits each with its frame state, which
   every compile of a function with a `+` paid (`fib`'s compile grew by a quarter). It is one call of a
-  no-GC leaf (`gltang_jit_operands_custom`, now `gltang_jit_any_custom`, whose true answer story 10 sends to
+  no-GC leaf (`gltang_jit_operands_custom`, now `gltang_jit_is_custom` of the one operand a slow path still tests, whose true answer story 10 sends to
   the helper instead of the exit) and one exit; the leaf sits beside the slow path's call of
   the interpreter's `+`, which costs far more. The rest of that growth is the slow path itself (the
   native call with its two states and the join), which is what compiling a concatenation is.
@@ -3940,7 +3940,7 @@ Every operation on a host-defined value is made from compiled code, with no exit
 comparison (with reflection), unary minus, the truth tests (`NOT`, `JMP_FALSE`, `JMP_TRUE`, `AND`, `OR`),
 attribute and index get and set, slice, cast, print, a `CALL` of an instance, and iteration. An operation
 that leaves for an operand of a built-in kind still leaves as it did; the test is one no-GC leaf call
-(`gltang_jit_any_custom`), and an operand it does not pass is the operation's counted guard exit, so no exit
+(`gltang_jit_is_custom`), and an operand it does not pass is the operation's counted guard exit, so no exit
 count outside host-defined values changed.
 
 *The dispatch.* The helper of each operation (`natives.c`) is the interpreter's own function for it, called
@@ -4028,7 +4028,7 @@ that skips an element (403) or its fuel (408); an error step that jumps to the l
 store into a literal tested for an instance (405); an instance's call that is an exit (406); a cache hit that
 loses the compound assignment (407); a decline judged with `%` beside a raw float read as compiled, so a
 function that leaves at every call is compiled (410). 169 and 176 (every operand to the helper, and only the left one
-tested), 332 (a resumable member taken as a library native, whose request then runs nested) and 350 and 351
+tested, now in the binary operator's helper), 332 (a resumable member taken as a library native, whose request then runs nested) and 350 and 351
 (a print and a cast of an instance with no suspend mode) were retargeted to the new code. Since every binary
 operator past its inline path and every native value's `CALL` are made from compiled code, 411 (a native that
 is not resumable, called as a value, an exit again) and 412 (a comparison with no slow path) gate them.

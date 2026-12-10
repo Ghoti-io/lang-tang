@@ -61,8 +61,8 @@ void gltang_jit_note_operand_guard(GLTANG_Execution * exec) {
   exec->jit->refusal = GLTANG_REFUSAL_OPERAND_GUARD;
 }
 
-uint64_t gltang_jit_any_custom(uint64_t a, uint64_t b) {
-  return gltang_v_is_custom(a) || gltang_v_is_custom(b);
+uint64_t gltang_jit_is_custom(uint64_t v) {
+  return gltang_v_is_custom(v);
 }
 
 uint64_t gltang_jit_iter_position(uint64_t iterator) {

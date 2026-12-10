@@ -431,8 +431,8 @@ void gltang_jit_note_callee_guard(GLTANG_Execution * exec);
 void gltang_jit_note_native_guard(GLTANG_Execution * exec);
 /** @brief The same for an operation's inline guard whose operand was no host-defined value (the exit at its helper's site). No GC point. */
 void gltang_jit_note_operand_guard(GLTANG_Execution * exec);
-/** @brief Whether `a` or `b` is a host-defined value: 1 or 0, and nothing noted. The test on the slow path of an inline operation, before its helper. A leaf: no GC point. */
-uint64_t gltang_jit_any_custom(uint64_t a, uint64_t b);
+/** @brief Whether `v` is a host-defined value: 1 or 0, and nothing noted. The test on the slow path of an inline operation, before its helper. A leaf: no GC point. */
+uint64_t gltang_jit_is_custom(uint64_t v);
 /**
  * @brief The position word `ITER_INIT` stores beside its iterator, as the interpreter's does: the integer
  *   0 for an array, null for a host type's iterator (which is how `ITER_NEXT` tells them apart). A leaf.
