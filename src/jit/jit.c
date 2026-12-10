@@ -607,6 +607,11 @@ GLTANG_JitExit gltang_jit_enter(GLTANG_Execution * exec, GRCORE_Context * contex
       // by the deopt hook; the cause is the poll helper's answer, or 0 for a
       // guard or an exit at a call, or a native's status with the native bit.
       uint64_t cause = out0;
+      if (cause == (GRJIT_CAUSE_NATIVE | GLTANG_JIT_STATUS_OPERAND_GUARD) || cause == (GRJIT_CAUSE_NATIVE | GLTANG_JIT_STATUS_JUMP_GUARD)) {
+        // A helper's leave for an operand that is no host-defined value, and a fused comparison's for an
+        // answer its jump cannot test, are the guard exits they replace.
+        cause = 0;
+      }
       exec->jit_stats.last_exit_cause = cause;
       if (cause == 0) {
         ++exec->jit_stats.deopts;

@@ -224,7 +224,8 @@ enum {
   GLTANG_JIT_NATIVE_SET_INDEX = 40,
   GLTANG_JIT_NATIVE_SET_ATTR = 41,
   GLTANG_JIT_NATIVE_VALUE_CALL0 = 42,  ///< ... up to GLTANG_JIT_NATIVE_VALUE_CALL0 + 15.
-  GLTANG_JIT_NATIVE_COUNT = 58
+  GLTANG_JIT_NATIVE_COMPARE_TEST = 58, ///< A comparison and the conditional jump after it (build.c, emit_compare_jump).
+  GLTANG_JIT_NATIVE_COUNT = 59
 };
 
 /** @brief Whether native `id` takes the execution as its first argument: every template op's but the calls, which have no room for it. */
@@ -271,6 +272,27 @@ enum {
  *   leaves (`native_status_deopts`).
  */
 #define GLTANG_JIT_STATUS_REFUSED (GRJIT_NATIVE_BEFORE | 5u)
+
+/**
+ * @brief The status of a helper that only a host-defined value has an answer from (unary minus, a test
+ *   of truth, a cast to float, a store, a call of a value, an operator beside a raw float), called from
+ *   the slow path of an inline operation or a value operation with an operand that is none
+ *   (gltang_jit_is_custom, or gltang_jit_value_callable for a callee): a leave before the call, with
+ *   nothing charged and no callback run, which is the guard exit the operation had before story 10, at
+ *   the same state. It is classified as that exit: `deopts`, an operand guard's (`refusal`), counted
+ *   toward the discard limit, and `last_exit_cause` 0. The test is the thunk's and not compiled code's
+ *   because a test and an exit at every such site are what compiling them costs.
+ */
+#define GLTANG_JIT_STATUS_OPERAND_GUARD (GRJIT_NATIVE_BEFORE | 6u)
+
+/**
+ * @brief The status of a comparison compiled with the conditional jump after it (build.c,
+ *   emit_compare_jump) whose answer is no boolean and no host-defined value: the comparison is done (its
+ *   value is in its slot, the state after the call, at the jump), and the jump's test is the guard exit
+ *   it is where the two are compiled apart. A leave after the call, classified as that exit exactly as
+ *   GLTANG_JIT_STATUS_OPERAND_GUARD is; the jump's fuel is the interpreter's to charge.
+ */
+#define GLTANG_JIT_STATUS_JUMP_GUARD 7u
 
 /**
  * @brief The elements one `gltang_jit_array_fill` stores, and the pairs one

@@ -181,7 +181,7 @@ typedef struct Ctx {
   uint8_t * str_side;             ///< Per index of an ADD: bit 0, its left operand is a string constant (the CONST that pushed it); bit 1, its right; bits 2 and 3, the left and the right are string-evident (string_evident); bit 4, its value is.
   uint8_t * global_str;           ///< Per global: whether every store of it the scan saw stores a string constant (STR_*), for string_evident; NULL where no scan was run.
   uint8_t * local_str;            ///< The same for this function's locals.
-  bool * fused;                   ///< Per index: emitted with a `+` before it (emit_add_fused), so not on its own; made at the first.
+  bool * fused;                   ///< Per index: emitted with the instruction before it (a `+`, emit_add_fused; a comparison, emit_compare_jump), so not on its own; made at the first.
   uint32_t * cast_src;            ///< Per index of a CAST to int: the float constant its operand is (the CONST that pushed it, raw), or PROD_NONE.
   bool * load_ok;                 ///< Per index of a USE or ATTR: compiled as a member load.
   uint8_t * end_kind;             ///< Per index reached by the walk: how the walk ended there, if it did (END_*).
@@ -1647,21 +1647,46 @@ static void tag_is(Ctx * c, GRJIT_VReg dst, GRJIT_VReg raw, int64_t tag) {
   cmp(c, GRJIT_CMP_EQ, dst, V(c->tmp[TMP_U]), I(tag));
 }
 
-/** Guards that both operands of a binary operation at `depth` are small integers, and leaves them as raw words. */
-static void guard_two_ints(Ctx * c, uint32_t index, uint32_t depth) {
+/**
+ * The test that both operands of a binary operation at `depth` are small integers, into `TMP_C`, with
+ * the operands left as raw words in `TMP_A` and `TMP_B`. No guard: an operation whose further tests are
+ * arithmetic on those words (harmless on any word) folds them into this one and guards once.
+ */
+static void test_two_ints(Ctx * c, uint32_t depth) {
   GRJIT_VReg a = c->tmp[TMP_A], b = c->tmp[TMP_B];
   bitcast(c, a, c->stack[depth - 2u]);
   bitcast(c, b, c->stack[depth - 1u]);
   tag_is(c, c->tmp[TMP_C], a, GLTANG_TAG_INTEGER);
   tag_is(c, c->tmp[TMP_D], b, GLTANG_TAG_INTEGER);
   bin(c, GRJIT_OP_AND, c->tmp[TMP_C], V(c->tmp[TMP_C]), V(c->tmp[TMP_D]));
+}
+
+/** Guards that both operands of a binary operation at `depth` are small integers, and leaves them as raw words. */
+static void guard_two_ints(Ctx * c, uint32_t index, uint32_t depth) {
+  test_two_ints(c, depth);
   guard(c, V(c->tmp[TMP_C]), index, depth);
+}
+
+/** `dst = (r is in the small-integer range)`, with `TMP_U` as scratch. */
+static void test_in_range(Ctx * c, GRJIT_VReg dst, GRJIT_VReg r) {
+  bin(c, GRJIT_OP_SUB, c->tmp[TMP_U], V(r), I(GLTANG_SMALL_INT_MIN));
+  cmp(c, GRJIT_CMP_ULE, dst, V(c->tmp[TMP_U]), I((int64_t)((uint64_t)GLTANG_SMALL_INT_MAX - (uint64_t)GLTANG_SMALL_INT_MIN)));
 }
 
 /** Guards that a result `r` is in the small-integer range. */
 static void guard_in_range(Ctx * c, GRJIT_VReg r, uint32_t index, uint32_t depth) {
-  bin(c, GRJIT_OP_SUB, c->tmp[TMP_U], V(r), I(GLTANG_SMALL_INT_MIN));
-  cmp(c, GRJIT_CMP_ULE, c->tmp[TMP_C], V(c->tmp[TMP_U]), I((int64_t)((uint64_t)GLTANG_SMALL_INT_MAX - (uint64_t)GLTANG_SMALL_INT_MIN)));
+  test_in_range(c, c->tmp[TMP_C], r);
+  guard(c, V(c->tmp[TMP_C]), index, depth);
+}
+
+/**
+ * Guards a test in `TMP_C` and one in `TMP_D` together: one guard, which inside an inline path with a
+ * slow one (`guard_to`) is one branch and one block where two tests would make two, so a site costs
+ * the backend less to compile; outside one, one exit where there were two, at the same state. The
+ * tests between are arithmetic on the operand words, which needs no earlier test to be safe.
+ */
+static void guard_both(Ctx * c, uint32_t index, uint32_t depth) {
+  bin(c, GRJIT_OP_AND, c->tmp[TMP_C], V(c->tmp[TMP_C]), V(c->tmp[TMP_D]));
   guard(c, V(c->tmp[TMP_C]), index, depth);
 }
 
@@ -2317,32 +2342,16 @@ static void emit_add_fused(Ctx * c, uint32_t i, uint32_t d, uint32_t end) {
 
 /**
  * The slow path of an operation compiled code does inline (an operator, unary minus, a test of truth),
- * whose guards go to `slow` instead of exiting (`guard_to`): the operand at `pa`
- * that is a host-defined value goes on to its helper, in the block left current; anything else is
- * the exit those guards were before, at the operation with nothing of it done. The exit is at a native
- * site (the helper's), so it says that it is a guard's and counts (gltang_jit_note_operand_guard), as an
- * exit at the helper of `+` does.
+ * whose guards go to `slow` instead of exiting (`guard_to`), where the operation's helper is called. A
+ * helper that only a host-defined value has an answer from tests its operand itself and, for anything
+ * else, leaves before the call (GLTANG_JIT_STATUS_OPERAND_GUARD): the exit those guards were before,
+ * at the operation with nothing of it done, counted as theirs. The test is the thunk's, not compiled
+ * code's, so a site carries one call and no exit of its own, which is what the backend pays to compile.
  */
 static void begin_slow_path(Ctx * c, GRJIT_BlockId * slow) {
   new_block(c, slow);
   c->guard_to = *slow;
   c->guard_to_on = true;
-}
-
-static void slow_custom_or_exit(Ctx * c, uint32_t i, uint32_t d, uint32_t pa) {
-  GRJIT_BlockId custom = 0, other = 0;
-  GRJIT_Operand args[1] = {V(c->stack[pa])};
-  flush_cost(c);
-  B(grjit_builder_call(c->b, c->tmp[TMP_R], (uint64_t)(uintptr_t)gltang_jit_is_custom, GRJIT_CALL_NO_GC,
-      GRCORE_SITE_GC_POINT_CALL, args, 1, (GRCORE_PollIdentity){0, 0, 0}, NULL, 0));
-  new_block(c, &custom);
-  new_block(c, &other);
-  B(grjit_builder_br_if(c->b, V(c->tmp[TMP_R]), custom, other));
-  c->open = false;
-  set_block(c, other);
-  call_exec_helper(c, (uint64_t)(uintptr_t)gltang_jit_note_operand_guard);
-  emit_exit(c, i, d);
-  set_block(c, custom);
 }
 
 /**
@@ -2367,6 +2376,66 @@ static void end_binary_slow_path(Ctx * c, uint32_t i, uint32_t d, GLTANG_Opcode 
 }
 
 /**
+ * Whether the comparison at `i` (`d` operands, both value words) is compiled with the instruction after it
+ * (emit_compare_jump): that is a `JMP_FALSE` or `JMP_TRUE` no other instruction jumps to, which tests the
+ * comparison's value and pops it. `AND` and `OR`, which keep the value, are not.
+ */
+static bool compare_jump(Ctx * c, uint32_t i, uint32_t d) {
+  const uint32_t j = i + 1u;
+  if (j >= c->fn->code_count || c->leader[j] || c->depth[j] != (int32_t)d - 1) {
+    return false;
+  }
+  const GLTANG_Opcode next = GLTANG_INSTRUCTION_OP(c->fn->code[j]);
+  if (next != GLTANG_OP_JMP_FALSE && next != GLTANG_OP_JMP_TRUE) {
+    return false;
+  }
+  if (!c->fused) {
+    c->fused = gcu_allocator_calloc(GLTANG_JIT_ALLOCATOR(c->exec), c->fn->code_count, sizeof(bool));
+  }
+  return c->fused != NULL;
+}
+
+/**
+ * A comparison of two value words and the conditional jump after it (compare_jump), as one: the inline
+ * path compares two small integers and branches on the answer, with no boolean made and tested again,
+ * both instructions' fuel charged; past it (an operand that is no small integer) one helper
+ * (thunk_compare_test) makes the comparison as the interpreter does and then the jump's test of its value,
+ * answering GLTANG_V_TRUE or not. Its states are the comparison's before the call (a request in a host
+ * callback leaves there) and the jump's after it (the comparison's value in its slot), where a value the
+ * jump cannot test leaves, the guard exit the jump has compiled on its own. One helper and one inline
+ * branch where the two compiled apart have two of each: half what a condition costs to compile.
+ */
+static void emit_compare_jump(Ctx * c, uint32_t i, uint32_t d, GRJIT_Cmp cond) {
+  GRJIT_VReg * T = c->stack;
+  GRJIT_VReg * t = c->tmp;
+  const uint32_t j = i + 1u;
+  const uint32_t word = c->fn->code[j];
+  const GLTANG_Opcode jump = GLTANG_INSTRUCTION_OP(word);
+  const uint32_t a = GLTANG_INSTRUCTION_A(word);
+  const GLTANG_Opcode op = GLTANG_INSTRUCTION_OP(c->fn->code[i]);
+  const bool true_jumps = jump == GLTANG_OP_JMP_TRUE;
+  GRJIT_BlockId slow = 0;
+  begin_slow_path(c, &slow);
+  guard_two_ints(c, i, d);
+  c->guard_to_on = false;
+  cmp(c, cond, t[TMP_R], V(t[TMP_A]), V(t[TMP_B]));
+  add_fuel(c, gltang_opcode_cost_table[op] + gltang_opcode_cost_table[jump]);
+  flush_cost(c);
+  B(grjit_builder_br_if(c->b, V(t[TMP_R]), true_jumps ? c->block[a] : c->block[j + 1u], true_jumps ? c->block[j + 1u] : c->block[a]));
+  c->open = false;
+  set_block(c, slow);
+  GRJIT_Operand args[4] = {I((int64_t)op), I((int64_t)jump), V(T[d - 2u]), V(T[d - 1u])};
+  // The state after the call is the jump's (the next instruction), with the comparison's value in `d - 2`.
+  emit_native(c, i, d, GLTANG_JIT_NATIVE_COMPARE_TEST, args, 4, T[d - 2u], d - 1u);  // the thunk charges the fuel
+  bitcast(c, t[TMP_A], T[d - 2u]);
+  cmp(c, GRJIT_CMP_EQ, t[TMP_D], V(t[TMP_A]), I((int64_t)GLTANG_V_TRUE));
+  flush_cost(c);
+  B(grjit_builder_br_if(c->b, V(t[TMP_D]), true_jumps ? c->block[a] : c->block[j + 1u], true_jumps ? c->block[j + 1u] : c->block[a]));
+  c->open = false;
+  c->fused[j] = true;
+}
+
+/**
  * The end of a binary operation's inline path begun with begin_slow_path, where one operand is a raw
  * float and the other a value word (one_raw): the value word, if it is a host-defined value, goes with
  * the float to its type through the raw helper (thunk_binary_raw, which boxes the float), and anything
@@ -2388,10 +2457,8 @@ static void emit_raw_native(Ctx * c, uint32_t i, uint32_t d, GLTANG_Opcode op, b
   }
 }
 
-/** The slow path of a binary operation beside a raw float (one_raw): a host-defined value goes to the raw helper, anything else exits. */
+/** The slow path of a binary operation beside a raw float (one_raw): the raw helper, which leaves before the call for anything but a host-defined value. */
 static void emit_raw_helper(Ctx * c, uint32_t i, uint32_t d, GLTANG_Opcode op, bool raw_result) {
-  const uint32_t ref_pos = c->sk[d - 2u] == KIND_F64 ? d - 1u : d - 2u;
-  slow_custom_or_exit(c, i, d, ref_pos);
   emit_raw_native(c, i, d, op, raw_result);
 }
 
@@ -2433,25 +2500,13 @@ static void emit_raw_mod(Ctx * c, uint32_t i, uint32_t d) {
 /**
  * A `CALL n` whose callee the declarations do not name (CALL_VALUE): a callee that is an instance of a host
  * type or a resumable native is called through the value-call thunk for `n` arguments, its value replacing
- * the callee and the arguments, with a request in it a leave before the call; any other callee is the exit
- * this call was before story 10, at the thunk's site (the operand guard's, so it counts as it did).
+ * the callee and the arguments, with a request in it a leave before the call; for any other callee the thunk
+ * leaves before the call (GLTANG_JIT_STATUS_OPERAND_GUARD), the exit this call was before story 10, counted
+ * as it was.
  */
 static void emit_value_call(Ctx * c, uint32_t i, uint32_t d, uint32_t n) {
   GRJIT_VReg * T = c->stack;
   const uint32_t at = d - 1u - n;
-  GRJIT_BlockId good = 0, bad = 0;
-  GRJIT_Operand test[1] = {V(T[at])};
-  flush_cost(c);
-  B(grjit_builder_call(c->b, c->tmp[TMP_C], (uint64_t)(uintptr_t)gltang_jit_value_callable, GRJIT_CALL_NO_GC, GRCORE_SITE_GC_POINT_CALL, test, 1,
-      (GRCORE_PollIdentity){0, 0, 0}, NULL, 0));
-  new_block(c, &good);
-  new_block(c, &bad);
-  B(grjit_builder_br_if(c->b, V(c->tmp[TMP_C]), good, bad));
-  c->open = false;
-  set_block(c, bad);
-  call_exec_helper(c, (uint64_t)(uintptr_t)gltang_jit_note_operand_guard);
-  emit_exit(c, i, d);
-  set_block(c, good);
   GRJIT_Operand args[GLTANG_JIT_MAX_CALL_ARGS + 1u];
   for (uint32_t j = 0; j <= n; ++j) {
     args[j] = V(T[at + j]);
@@ -2462,17 +2517,16 @@ static void emit_value_call(Ctx * c, uint32_t i, uint32_t d, uint32_t n) {
 /**
  * `SET_INDEX` and `SET_ATTR`: a host-defined container goes to its thunk, the interpreter's store (with the
  * flag, and for `SET_ATTR` the name's constant, in the instruction's operand), whose value replaces the
- * operands; any other container is the exit these instructions were before story 10.
+ * operands; for any other container the thunk leaves before the call, the exit these instructions were
+ * before story 10 (GLTANG_JIT_STATUS_OPERAND_GUARD).
  */
 static void emit_set(Ctx * c, uint32_t i, uint32_t d, GLTANG_Opcode op, uint32_t a) {
   GRJIT_VReg * T = c->stack;
   if (op == GLTANG_OP_SET_INDEX) {
-    slow_custom_or_exit(c, i, d, d - 3u);
     GRJIT_Operand args[4] = {I((int64_t)(a & 1u)), V(T[d - 3u]), V(T[d - 2u]), V(T[d - 1u])};
     emit_native(c, i, d, GLTANG_JIT_NATIVE_SET_INDEX, args, 4, T[d - 3u], d - 2u);  // the thunk charges the fuel
   }
   else {
-    slow_custom_or_exit(c, i, d, d - 2u);
     GRJIT_Operand args[3] = {I((int64_t)a), V(T[d - 2u]), V(T[d - 1u])};
     emit_native(c, i, d, GLTANG_JIT_NATIVE_SET_ATTR, args, 3, T[d - 2u], d - 1u);
   }
@@ -3031,10 +3085,10 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
         }
         bitcast(c, t[TMP_A], T[d - 1u]);
         tag_is(c, t[TMP_C], t[TMP_A], GLTANG_TAG_INTEGER);
-        guard(c, V(t[TMP_C]), i, d);
         bin(c, GRJIT_OP_SAR, t[TMP_X], V(t[TMP_A]), I(4));
         B(grjit_builder_unary(c->b, GRJIT_OP_NEG, t[TMP_R], V(t[TMP_X])));
-        guard_in_range(c, t[TMP_R], i, d);
+        test_in_range(c, t[TMP_D], t[TMP_R]);
+        guard_both(c, i, d);
         box(c, T[d - 1u], t[TMP_R], GLTANG_TAG_INTEGER);
         add_fuel(c, cost);
         if (slow_path) {
@@ -3043,7 +3097,7 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
           new_block(c, &join);
           branch_to(c, join);
           set_block(c, slow);
-          slow_custom_or_exit(c, i, d, d - 1u);
+          // An operand that is no host-defined value leaves before the call (the thunk's test, operand_guard in natives.c).
           GRJIT_Operand args[1] = {V(T[d - 1u])};
           emit_native(c, i, d, GLTANG_JIT_NATIVE_NEG, args, 1, T[d - 1u], d);  // the thunk charges the fuel
           branch_to(c, join);
@@ -3072,7 +3126,7 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
         new_block(c, &join);
         branch_to(c, join);
         set_block(c, slow);
-        slow_custom_or_exit(c, i, d, d - 1u);
+        // An operand that is no host-defined value leaves before the call (the thunk's test, operand_guard in natives.c).
         GRJIT_Operand args[2] = {I((int64_t)op), V(T[d - 1u])};
         emit_native(c, i, d, GLTANG_JIT_NATIVE_TRUTH, args, 2, T[d - 1u], d);  // the thunk charges the fuel
         branch_to(c, join);
@@ -3135,9 +3189,21 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
         if (slow_path) {
           begin_slow_path(c, &slow);
         }
-        guard_two_ints(c, i, d);
+        test_two_ints(c, d);
         bin(c, GRJIT_OP_SAR, t[TMP_X], V(t[TMP_A]), I(4));
         bin(c, GRJIT_OP_SAR, t[TMP_Y], V(t[TMP_B]), I(4));
+        if (slow_path) {
+          // One branch to the slow path for small integers and a divisor that is not zero (the
+          // verifier's second test, below, cannot fail for small integers). The verifier requires the
+          // division's own guards beside it in its block, which then always hold (as trunc_small's do
+          // on the cast's).
+          cmp(c, GRJIT_CMP_NE, t[TMP_D], V(t[TMP_Y]), I(0));
+          guard_both(c, i, d);
+          c->guard_to_on = false;
+        }
+        else {
+          guard(c, V(t[TMP_C]), i, d);
+        }
         guard_nonzero(c, t[TMP_Y], i, d);
         // The verifier's second guard: the dividend is not the minimum or the divisor is not -1.
         // It cannot fire for small integers (INT64_MIN is not one), and the quotient's range
@@ -3147,14 +3213,6 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
         bin(c, GRJIT_OP_OR, t[TMP_U], V(t[TMP_C]), V(t[TMP_D]));
         guard(c, V(t[TMP_U]), i, d);
         if (slow_path) {
-          // The tests above were branches to the slow path; the verifier requires the division's own
-          // guards beside it in its block, which then always hold (as trunc_small's do on the cast's).
-          c->guard_to_on = false;
-          guard_nonzero(c, t[TMP_Y], i, d);
-          cmp(c, GRJIT_CMP_NE, t[TMP_C], V(t[TMP_X]), I(INT64_MIN));
-          cmp(c, GRJIT_CMP_NE, t[TMP_D], V(t[TMP_Y]), I(-1));
-          bin(c, GRJIT_OP_OR, t[TMP_U], V(t[TMP_C]), V(t[TMP_D]));
-          guard(c, V(t[TMP_U]), i, d);
           // A quotient outside the small range (SMALL_MIN / -1) is the helper's too.
           c->guard_to_on = true;
         }
@@ -3177,11 +3235,12 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
         if (slow_path) {
           begin_slow_path(c, &slow);
         }
-        guard_two_ints(c, i, d);
+        test_two_ints(c, d);
         bin(c, GRJIT_OP_SAR, t[TMP_X], V(t[TMP_A]), I(4));
         bin(c, GRJIT_OP_SAR, t[TMP_Y], V(t[TMP_B]), I(4));
         bin(c, op == GLTANG_OP_ADD ? GRJIT_OP_ADD : GRJIT_OP_SUB, t[TMP_R], V(t[TMP_X]), V(t[TMP_Y]));
-        guard_in_range(c, t[TMP_R], i, d);
+        test_in_range(c, t[TMP_D], t[TMP_R]);
+        guard_both(c, i, d);  // small integers, and a result in the range
         box(c, T[d - 2u], t[TMP_R], GLTANG_TAG_INTEGER);
         add_fuel(c, cost);
         if (slow_path && op == GLTANG_OP_ADD) {
@@ -3199,17 +3258,18 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
       if (slow_path) {
         begin_slow_path(c, &slow);
       }
-      guard_two_ints(c, i, d);
+      test_two_ints(c, d);
       bin(c, GRJIT_OP_SAR, t[TMP_X], V(t[TMP_A]), I(4));
       bin(c, GRJIT_OP_SAR, t[TMP_Y], V(t[TMP_B]), I(4));
       // Both operands in -2^29..2^29-1, so the product is inside 2^58 and
       // cannot leave the small-integer range, and no overflow check follows.
+      // One guard for that and for the tags (`TMP_R` is free until the product).
       bin(c, GRJIT_OP_ADD, t[TMP_U], V(t[TMP_X]), I((int64_t)1 << 29));
-      cmp(c, GRJIT_CMP_ULT, t[TMP_C], V(t[TMP_U]), I((int64_t)1 << 30));
-      bin(c, GRJIT_OP_ADD, t[TMP_U], V(t[TMP_Y]), I((int64_t)1 << 29));
       cmp(c, GRJIT_CMP_ULT, t[TMP_D], V(t[TMP_U]), I((int64_t)1 << 30));
-      bin(c, GRJIT_OP_AND, t[TMP_C], V(t[TMP_C]), V(t[TMP_D]));
-      guard(c, V(t[TMP_C]), i, d);
+      bin(c, GRJIT_OP_ADD, t[TMP_U], V(t[TMP_Y]), I((int64_t)1 << 29));
+      cmp(c, GRJIT_CMP_ULT, t[TMP_R], V(t[TMP_U]), I((int64_t)1 << 30));
+      bin(c, GRJIT_OP_AND, t[TMP_D], V(t[TMP_D]), V(t[TMP_R]));
+      guard_both(c, i, d);
       bin(c, GRJIT_OP_MUL, t[TMP_R], V(t[TMP_X]), V(t[TMP_Y]));
       box(c, T[d - 2u], t[TMP_R], GLTANG_TAG_INTEGER);
       add_fuel(c, cost);
@@ -3247,6 +3307,10 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
         break;
       }
       const bool slow_path = c->natives_on;
+      if (slow_path && compare_jump(c, i, d)) {
+        emit_compare_jump(c, i, d, cond);  // with the jump after it, which is not emitted again
+        break;
+      }
       GRJIT_BlockId slow = 0;
       if (slow_path) {
         begin_slow_path(c, &slow);
@@ -3276,15 +3340,20 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
       if (slow_path) {
         begin_slow_path(c, &slow);
       }
-      guard_two_ints(c, i, d);
+      test_two_ints(c, d);
       bin(c, GRJIT_OP_SAR, t[TMP_X], V(t[TMP_A]), I(4));
       bin(c, GRJIT_OP_SAR, t[TMP_Y], V(t[TMP_B]), I(4));
-      guard_nonzero(c, t[TMP_Y], i, d);
       if (slow_path) {
-        // The verifier's guard beside the remainder, which the branch above makes always hold.
+        // One branch to the slow path for small integers and a divisor that is not zero, then the
+        // verifier's guard beside the remainder, which that branch makes always hold.
+        cmp(c, GRJIT_CMP_NE, t[TMP_D], V(t[TMP_Y]), I(0));
+        guard_both(c, i, d);
         c->guard_to_on = false;
-        guard_nonzero(c, t[TMP_Y], i, d);
       }
+      else {
+        guard(c, V(t[TMP_C]), i, d);
+      }
+      guard_nonzero(c, t[TMP_Y], i, d);
       bin(c, GRJIT_OP_REM_S, t[TMP_R], V(t[TMP_X]), V(t[TMP_Y]));
       box(c, T[d - 2u], t[TMP_R], GLTANG_TAG_INTEGER);
       add_fuel(c, cost);
@@ -3330,8 +3399,7 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
           new_block(c, &join);
           branch_to(c, join);
           set_block(c, slow);
-          slow_custom_or_exit(c, i, d, d - 1u);
-          GRJIT_Operand args[1] = {V(T[d - 1u])};
+          GRJIT_Operand args[1] = {V(T[d - 1u])};  // the thunk leaves before the call for no host-defined value
           emit_native_state(c, i, d, GLTANG_JIT_NATIVE_CAST_FLOAT, args, 1, T[d - 1u], d, true, d - 1u);  // the thunk charges the fuel
           B(grjit_builder_load(c->b, c->stack_f[d - 1u], T[d - 1u], (int32_t)offsetof(GLTANG_FloatObject, value), 64, false));
           branch_to(c, join);
@@ -3420,7 +3488,7 @@ static bool emit_op_kinds(Ctx * c, uint32_t i, uint32_t d) {
       c->open = false;
       if (slow_path) {
         set_block(c, slow);
-        slow_custom_or_exit(c, i, d, d - 1u);
+        // The thunk leaves before the call for an operand that is no host-defined value.
         GRJIT_Operand args[2] = {I((int64_t)op), V(T[d - 1u])};
         // `AND` keeps its answer in the operand's slot (the jump's value: the instance, or the error its
         // type answered); the others only test it, and the instance stays where `OR`'s jump wants it.
@@ -3821,8 +3889,8 @@ GLTANG_Result gltang_jit_build(GLTANG_Execution * exec, uint32_t program_index, 
       }
       set_block(c, c->block[i]);
     }
-    else if (!c->open) {
-      c->err = GRJIT_ERR_INTERNAL;
+    else if (!c->open && !(c->fused && c->fused[i])) {
+      c->err = GRJIT_ERR_INTERNAL;  // only a jump emitted with its comparison (emit_compare_jump) follows a closed block
       break;
     }
     emit_op(c, i, (uint32_t)c->depth[i]);

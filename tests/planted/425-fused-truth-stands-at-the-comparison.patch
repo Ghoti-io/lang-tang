@@ -1,0 +1,17 @@
+# 425 an instance's truth after a comparison compiled with its jump stands at the comparison
+# defect: the helper runs the jump's test of an instance the comparison answered with the comparison's
+#   position, not the jump's
+# caught by: the custom-type corpus's comparisons answering an instance, with the interpreter's polls
+#   and frames (testJit_custom)
+#
+--- a/src/jit/natives.c
++++ b/src/jit/natives.c
+@@ -713,7 +713,7 @@
+       r.status = GLTANG_JIT_STATUS_JUMP_GUARD;
+       return r;
+     }
+-    ++exec->current_offset;
++    /* planted: the truth stands at the comparison */
+     r = custom_truth(exec, jump, r.value);
+     gltang_vm_temp_release(exec, mark);
+     return r;

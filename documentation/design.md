@@ -1237,8 +1237,9 @@ custom operand before the pure `gltang_vm_truthy`, and take the slow path
 (`gltang_vm_custom_truth`, a GC point, with the operand left on the stack during
 the call) only for one. An error the type answers is falsy and the expression's
 value for `!`, `&&` and `as bool`; `||` takes the other side, and a jump on it
-takes the false arm. Compiled code's truth tests guard on a boolean and exit
-on anything else, so a custom operand is the interpreter's.
+takes the false arm. Compiled code's truth tests guarded on a boolean and exited
+on anything else until story 10, which sends an instance to its type through a
+helper ("Host-defined values in compiled code").
 
 *Print and to-string.* `gltang_vm_render` of a custom value asks the type unless
 the sink is an inspector's buffer (a debugger asks a paused program what a value
@@ -3976,9 +3977,34 @@ toward the discard limit, and a function with no loop whose every path ends ther
 Every operation on a host-defined value is made from compiled code, with no exit: each binary operator and
 comparison (with reflection), unary minus, the truth tests (`NOT`, `JMP_FALSE`, `JMP_TRUE`, `AND`, `OR`),
 attribute and index get and set, slice, cast, print, a `CALL` of an instance, and iteration. An operation
-that leaves for an operand of a built-in kind still leaves as it did; the test is one no-GC leaf call
-(`gltang_jit_is_custom`), and an operand it does not pass is the operation's counted guard exit, so no exit
-count outside host-defined values changed.
+that leaves for an operand of a built-in kind still leaves as it did. The helper tests its operand first
+(`gltang_jit_is_custom`; `gltang_jit_value_callable` for a call), before it charges or counts anything, and
+for one it does not pass it leaves before the call (`GLTANG_JIT_STATUS_OPERAND_GUARD`, which carries
+`GRJIT_NATIVE_BEFORE`). That leave is classified as the guard exit it replaces: in `deopts`, counted toward
+the discard limit, cause 0 in `last_exit_cause`, and not in `native_status_deopts`. So no exit count outside
+host-defined values changed.
+
+*What the slow paths cost to compile.* Every helper call is a GC point with two frame states and its stubs,
+so it is the expensive part of a function's compile; a function compiled at its first poll pays it whether
+or not an instance ever reaches it. Three choices keep the count down. A test that only says "no instance"
+is the helper's own, not a separate call compiled before it. An operator's inline guards (both operands
+small integers, the result in range, a divisor that is not zero) are combined into one branch to the slow
+path where a slow path exists; where none exists they are the guards they were, each with its own exit. And
+a comparison followed by `JMP_FALSE` or `JMP_TRUE` that no other instruction jumps to is compiled with it
+(`emit_compare_jump`). The inline path compares two small integers and branches on the answer, with both
+instructions' fuel. Past it one helper (`thunk_compare_test`) makes the comparison as the interpreter does,
+standing at it, so a request leaves before the call at the comparison, and then the jump's test of its
+answer. A boolean is tested there. An instance's truth is its type's, standing at the jump, with the answer
+held as a temporary while it runs. Anything else (an error the comparison made) leaves after the call at the
+jump, with the answer in its slot and the jump's fuel not charged (`GLTANG_JIT_STATUS_JUMP_GUARD`, classified
+as the guard exit as above). That is one helper and one branch per `if` where the two compiled apart have two
+of each. Before these, story 10 raised the cold compile of the bench's small function by 15.6% of its
+instructions; with them the rise is 4.5%, and the recursive Fibonacci rows are level (+0.2%). What remains is
+runtime-jit's cost of compiling a native call that is a GC point (its liveness, stack map and stubs, about a
+quarter of a million instructions per call site in `fib`), at the helper calls of `*`, `-` and the
+comparisons that story 10 added. Profile-guided slow paths (compile a site's helper only once an instance has reached it) were
+not taken: a function compiled at its first poll has no profile, so the cold compile would not change, and
+the success criterion is no exits on the custom-type corpus at that threshold.
 
 *The dispatch.* The helper of each operation (`natives.c`) is the interpreter's own function for it, called
 standing at the instruction (`exec->standing`), with its fuel charged once, and with the interpreter's
@@ -4069,6 +4095,11 @@ tested, now in the binary operator's helper), 332 (a resumable member taken as a
 (a print and a cast of an instance with no suspend mode) were retargeted to the new code. Since every binary
 operator past its inline path and every native value's `CALL` are made from compiled code, 411 (a native that
 is not resumable, called as a value, an exit again) and 412 (a comparison with no slow path) gate them.
+The compile-cost work after the story adds five: a helper's leave for an operand that is no instance read as
+a native's status leave (421) or reported with the native's cause (422); a comparison compiled with its jump
+that skips the jump's fuel (423), leaves before its call so the comparison is made twice (424), or runs an
+instance answer's truth standing at the comparison (425, seen through a truth that polls). 08, 63 and 64
+were moved onto the combined guards.
 
 ### Why this and not something else
 

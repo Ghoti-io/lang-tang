@@ -326,6 +326,13 @@ static uint32_t hook_deopt(void * context, uint64_t cause) {
           // A host type's answer where compiled code holds a raw float: designed, counted on its own.
           ++exec->jit_stats.float_result_leaves;
         }
+        else if (native_status == GLTANG_JIT_STATUS_OPERAND_GUARD || native_status == GLTANG_JIT_STATUS_JUMP_GUARD) {
+          // A helper reached with an operand that is no host-defined value, or a fused comparison whose
+          // answer the jump after it cannot test: the operation's guard exit, classified as one (no native
+          // status leave; counted toward the discard limit by its refusal, below, and by the entry as a
+          // guard's).
+          counts = true;
+        }
         else {
           ++exec->jit_stats.native_status_deopts;
         }

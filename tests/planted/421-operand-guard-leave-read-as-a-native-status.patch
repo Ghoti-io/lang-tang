@@ -1,0 +1,18 @@
+# 421 an operand guard's leave is read as a native's status leave
+# defect: the classification of a helper's leave for an operand that is no host-defined value (and of a
+#   fused comparison's for an answer its jump cannot test) is dropped, so it is counted as a native
+#   status leave, not the guard exit it replaces
+# caught by: the inline operations' and the fused comparisons' exits, each a counted guard exit and no
+#   native status leave (testJit_custom)
+#
+--- a/src/jit/hooks.c
++++ b/src/jit/hooks.c
+@@ -326,7 +326,7 @@
+           // A host type's answer where compiled code holds a raw float: designed, counted on its own.
+           ++exec->jit_stats.float_result_leaves;
+         }
+-        else if (native_status == GLTANG_JIT_STATUS_OPERAND_GUARD || native_status == GLTANG_JIT_STATUS_JUMP_GUARD) {
++        else if (false) {  /* planted: an operand guard's leave is a native status leave */
+           // A helper reached with an operand that is no host-defined value, or a fused comparison whose
+           // answer the jump after it cannot test: the operation's guard exit, classified as one (no native
+           // status leave; counted toward the discard limit by its refusal, below, and by the entry as a

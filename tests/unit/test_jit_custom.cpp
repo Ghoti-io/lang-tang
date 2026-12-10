@@ -36,7 +36,9 @@
 //      answer what it returns;
 //   +4 its iteration ends with an error at its last step;
 //   +16 its iteration begins with an array of its value and the next integer;
-//   +32 its arithmetic, as a compound assignment (`a += x`), sets its own value and answers itself.
+//   +32 its arithmetic, as a compound assignment (`a += x`), sets its own value and answers itself;
+//   +64 its comparisons answer a num, 1 or 0 (whose truth is its value's), with the +128 of its mode;
+//   +128 its truth polls once (the poll's identity is the frame and the instruction it stands at).
 // Its attribute `v`, and its element at any index, is its value plus the index; a store sets its value.
 // A call adds its arguments to its value; a call with one function argument maps the function over the
 // integers below its value, one guest call per element (`map(fn)` over a host collection). Iteration
@@ -66,6 +68,8 @@ constexpr int64_t kAsks = 8;
 constexpr int64_t kStepFails = 4;
 constexpr int64_t kBeginsArray = 16;
 constexpr int64_t kInPlace = 32;
+constexpr int64_t kComparesToNum = 64;
+constexpr int64_t kTruthPolls = 128;
 constexpr uint32_t kAnswered = 0, kAnsweredTruth = 1, kMapped = 2;
 
 struct NumBytes {
@@ -211,7 +215,11 @@ GLTANG_OpStatus num_compare(GLTANG_NativeCall * call, void * user, GLTANG_Handle
     return GLTANG_OP_DECLINE;
   }
   const double l = self_is_lhs ? b.value : o, r = self_is_lhs ? o : b.value;
-  gltang_call_return_bool(call, Op == '<' ? l < r : Op == 'l' ? l <= r : Op == '>' ? l > r : Op == 'g' ? l >= r : Op == '=' ? l == r : l != r);
+  const bool answer = Op == '<' ? l < r : Op == 'l' ? l <= r : Op == '>' ? l > r : Op == 'g' ? l >= r : Op == '=' ? l == r : l != r;
+  if (b.mode & kComparesToNum) {
+    return answer_num(call, n, answer ? 1.0 : 0.0, b.mode & kTruthPolls);
+  }
+  gltang_call_return_bool(call, answer);
   return GLTANG_OP_OK;
 }
 
@@ -257,7 +265,11 @@ GLTANG_OpStatus num_cast(GLTANG_NativeCall * call, void *, GLTANG_Handle self, G
 }
 
 GLTANG_OpStatus num_truthy(GLTANG_NativeCall * call, void *, GLTANG_Handle self, bool * out) {
-  *out = bytes_of(call, self).value != 0.0;
+  const NumBytes b = bytes_of(call, self);
+  if ((b.mode & kTruthPolls) && gltang_call_poll(call, 1) != GLTANG_OK) {
+    return GLTANG_OP_DECLINE;  // the run is to stop: whatever is answered, it unwinds
+  }
+  *out = b.value != 0.0;
   return GLTANG_OP_OK;
 }
 
@@ -509,6 +521,11 @@ const Program kCorpus[] = {
     {"reflected", "function f(a, n) { s = 0; i = 0; while (i < n) { s = 1 + a; s = 10 - s; s = 3 * s; i += 1; } return s as string; } [f(t.num(4), 9)];"},
     {"comparison", "function f(a, b, n) { c = 0; i = 0; while (i < n) { if (a < b) { c += 1; } if (a >= 2) { c += 10; } if (3 > a) { c += 100; } if (a == b) { c += 1000; } "
                    "if (a != 4) { c += 10000; } i += 1; } return c; } [f(t.num(1), t.num(2), 9), f(t.num(5), t.num(5), 9), f(t.num(2), 3, 9)];"},
+    // A comparison answering an instance, tested by the jump after it (compiled with it: one helper makes
+    // both, the instance's truth standing at the jump, where the second call's polls), as `if`'s `JMP_FALSE`
+    // and `do`'s `JMP_TRUE`.
+    {"comparison answering an instance", "function f(a, b, n) { c = 0; i = 0; while (i < n) { if (a < b) { c += 1; } if (3 > a) { c += 10; } "
+                                         "j = 0; do { j += 1; c += 100; } while (a >= j); i += 1; } return c; } [f(t.num(1, 64), t.num(2), 5), f(t.num(3, 192), 2, 5)];"},
     {"negation", "function f(a, n) { s = a; i = 0; while (i < n) { s = -s; i += 1; } return s as string; } [f(t.num(3), 5), f(t.num(-1.5), 4)];"},
     {"truth", "function f(a, n) { c = 0; i = 0; while (i < n) { if (a) { c += 1; } if (!a) { c += 10; } c += (a && 1) == 1 ? 100 : 0; c += (a || 2) == 2 ? 1000 : 0; "
               "i += 1; } return c; } [f(t.num(1), 9), f(t.num(0), 9)];"},
@@ -859,6 +876,71 @@ TEST(JitCustom, AStoreIntoALiteralIsTheCountedExitAheadOfWhatFollowsIt) {
   EXPECT_EQ(jit.stats.functions_declined_expected, 0u);
   EXPECT_EQ(jit.stats.exits_counted, 3u) << "each call left at the store";
   EXPECT_EQ(jit.stats.exits_expected, 0u);
+}
+
+TEST(JitCustom, AnInlineOperationsHelperLeavesForAnOperandThatIsNoInstanceAsTheGuardExitItWas) {
+  GLTANG_REQUIRE_JIT_BACKEND();
+  // Unary minus, a test of truth, `!`, a cast to float and an operator beside a raw float, each given an
+  // operand that is no host-defined value past its inline guard: the helper tests the operand and leaves
+  // before its call (GLTANG_JIT_STATUS_OPERAND_GUARD), which is the guard exit the operation was before
+  // story 10, and is classified as one: a deopt, counted, cause 0, and no native status leave. The cast and
+  // the multiplication run in a loop, so that their functions are compiled and not declined (a loop-free
+  // function whose every path ends at a raw float's box cannot repay its compile); `acc` is the raw float.
+  const char * cases[] = {
+      "function a(s) { return -s; } a(\"s\");",
+      "function b(v) { if (v) { return 1; } return 0; } b(1);",
+      "function c(v) { return !v; } c(2);",
+      "function d(s) { r = 0; i = 0; while (i < 1) { r = s as float; i = i + 1; } return r; } d(\"s\");",
+      "function e(s) { acc = 0.5; i = 0; while (i < 1) { acc = acc * s; i = i + 1; } return i; } e(\"s\");",
+  };
+  for (const char * source : cases) {
+    SCOPED_TRACE(source);
+    Num n;
+    Scenario sc = scenario(n, source);
+    Outcome plain, jit;
+    jt::expect_same(sc, &plain, &jit);
+    EXPECT_EQ(jit.stats.custom_calls, 0u);
+    EXPECT_EQ(jit.stats.functions_declined_expected, 0u) << "the function ran compiled";
+    EXPECT_EQ(jit.stats.deopts, 1u) << "the operation left compiled code";
+    EXPECT_EQ(jit.stats.exits_counted, 1u) << "and counts, as a guard's exit does";
+    EXPECT_EQ(jit.stats.native_status_deopts, 0u) << "it is no native's status leave";
+    EXPECT_EQ(jit.stats.request_leaves, 0u);
+    EXPECT_EQ(jit.stats.last_exit_cause, 0u) << "it is a guard's exit";
+  }
+}
+
+TEST(JitCustom, AComparisonCompiledWithItsJumpLeavesAtTheJumpForAnAnswerItCannotTest) {
+  GLTANG_REQUIRE_JIT_BACKEND();
+  // A comparison and the conditional jump after it are compiled as one, and past their inline path one
+  // helper makes both. An answer that is a boolean is tested there, with no exit, whatever the operands
+  // (two strings). One the jump cannot test (the error a string beside an integer makes, or one an
+  // instance's type declines into) leaves after the call, at the jump, with the answer in its slot: the
+  // jump's guard exit, as it is where the two are compiled apart, counted, cause 0, the comparison not
+  // made again.
+  struct Case {
+    const char * source;
+    uint64_t exits;
+  };
+  const Case cases[] = {
+      {"function f(s) { c = 0; if (s < \"b\") { c = 1; } return c; } [f(\"a\"), f(\"c\")];", 0u},
+      {"function f(s) { if (s < 3) { return 1; } return 0; } f(\"s\");", 1u},
+      {"function f(a) { if (a < \"x\") { return 1; } return 0; } f(t.num(1));", 1u},
+      {"function f(s) { j = 0; do { j += 1; if (j > 2) { break; } } while (s < 3); return j; } f(\"s\");", 1u},
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.source);
+    Num n;
+    Scenario sc = scenario(n, k.source);
+    Outcome plain, jit;
+    jt::expect_same(sc, &plain, &jit);
+    EXPECT_GT(jit.stats.functions_compiled, 0u);
+    EXPECT_EQ(jit.stats.functions_declined_expected, 0u);
+    EXPECT_EQ(jit.stats.deopts, k.exits);
+    EXPECT_EQ(jit.stats.exits_counted, k.exits) << "a guard's exit counts";
+    EXPECT_EQ(jit.stats.native_status_deopts, 0u) << "it is no native's status leave";
+    EXPECT_EQ(jit.stats.request_leaves, 0u);
+    EXPECT_EQ(jit.stats.last_exit_cause, 0u) << "it is a guard's exit";
+  }
 }
 
 TEST(JitCustom, ACalleeThatIsNoInstanceAndNoResumableNativeKeepsItsExit) {

@@ -1,0 +1,16 @@
+# 423 a comparison compiled with its jump skips the jump's fuel past its inline path
+# defect: the helper that makes a comparison and the conditional jump after it charges the comparison's
+#   fuel and not the jump's, where the answer is a boolean
+# caught by: the custom-type corpus's comparisons, with the interpreter's fuel (testJit_custom)
+#
+--- a/src/jit/natives.c
++++ b/src/jit/natives.c
+@@ -698,7 +698,7 @@
+     return r;
+   }
+   if (r.value == GLTANG_V_TRUE || r.value == GLTANG_V_FALSE) {
+-    exec->pending_fuel += gltang_opcode_cost_table[jump];
++    /* planted: the jump's fuel is not charged */
+     return r;
+   }
+   if (gltang_jit_is_custom(r.value)) {

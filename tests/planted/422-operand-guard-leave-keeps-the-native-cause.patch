@@ -1,0 +1,16 @@
+# 422 an operand guard's leave keeps the native cause
+# defect: the entry reports a helper's leave for an operand that is no host-defined value (and a fused
+#   comparison's for an answer its jump cannot test) with the native's cause, not the guard's
+# caught by: the last exit's cause of those leaves, 0 (testJit_custom)
+#
+--- a/src/jit/jit.c
++++ b/src/jit/jit.c
+@@ -606,7 +606,7 @@
+       // by the deopt hook; the cause is the poll helper's answer, or 0 for a
+       // guard or an exit at a call, or a native's status with the native bit.
+       uint64_t cause = out0;
+-      if (cause == (GRJIT_CAUSE_NATIVE | GLTANG_JIT_STATUS_OPERAND_GUARD) || cause == (GRJIT_CAUSE_NATIVE | GLTANG_JIT_STATUS_JUMP_GUARD)) {
++      if (false) {  /* planted: the native cause is kept */
+         // A helper's leave for an operand that is no host-defined value, and a fused comparison's for an
+         // answer its jump cannot test, are the guard exits they replace.
+         cause = 0;

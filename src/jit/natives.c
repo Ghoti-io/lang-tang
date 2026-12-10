@@ -174,6 +174,16 @@ static double float_bits(uint64_t bits) {
   return d;
 }
 
+/**
+ * The leave before the call of a helper that only a host-defined value has an answer from, reached with
+ * an operand that is none (GLTANG_JIT_STATUS_OPERAND_GUARD): recorded as an operand guard's exit, before
+ * anything is charged or run.
+ */
+static GRJIT_NativeResult operand_guard(GLTANG_Execution * exec) {
+  gltang_jit_note_operand_guard(exec);
+  return (GRJIT_NativeResult){0, GLTANG_JIT_STATUS_OPERAND_GUARD, 0};
+}
+
 static GRJIT_NativeResult finished(const GLTANG_Execution * exec, GLTANG_Value value, bool from_native) {
   GRJIT_NativeResult result;
   result.value = value;
@@ -537,15 +547,19 @@ static GRJIT_NativeResult float_result(GRJIT_NativeResult r) {
   return r;
 }
 
-/** A cast to float of a host-defined value (story 10): its type's cast, read raw if it is a float. */
+/** A cast to float of a host-defined value (story 10): its type's cast, read raw if it is a float. Anything else leaves before the call. */
 static GRJIT_NativeResult thunk_cast_float(void * context, uint64_t execution, uint64_t value) {
-  return float_result(cast(execution_from(context, execution), value, GLTANG_CAST_TYPE_FLOAT));
+  GLTANG_Execution * exec = execution_from(context, execution);
+  if (!gltang_jit_is_custom(value)) {
+    return operand_guard(exec);
+  }
+  return float_result(cast(exec, value, GLTANG_CAST_TYPE_FLOAT));
 }
 
 /**
- * A binary operator other than `+` whose inline path compiled code left because an operand is a
- * host-defined value (compiled code tests that one is, and exits for anything else, as before): the
- * interpreter's operator, with its stand and its suspend mode.
+ * A binary operator other than `+` past its inline path (an operand that is no small integer, or a result
+ * outside the inline range): the interpreter's operator, with its stand and its suspend mode, which
+ * answers a host-defined operand from its type and any other as the interpreter does.
  */
 static GRJIT_NativeResult thunk_binary(void * context, uint64_t execution, uint64_t op, uint64_t a, uint64_t b) {
   GLTANG_Execution * exec = execution_from(context, execution);
@@ -566,6 +580,10 @@ static GRJIT_NativeResult thunk_binary(void * context, uint64_t execution, uint6
  */
 static GRJIT_NativeResult thunk_binary_raw(void * context, uint64_t execution, uint64_t op, uint64_t a, uint64_t b, uint64_t raw_left, uint64_t raw_result) {
   GLTANG_Execution * exec = execution_from(context, execution);
+  if (!gltang_jit_is_custom(raw_left ? b : a)) {
+    // A value word that is no host-defined value: the inline guards' exit (the float is boxed by the rebuild).
+    return operand_guard(exec);
+  }
   const size_t mark = gltang_vm_temp_mark(exec);
   if (!gltang_vm_temp_push(exec, raw_left ? b : a)) {
     return (GRJIT_NativeResult){0, GLTANG_JIT_STATUS_REFUSED, 0};
@@ -589,9 +607,12 @@ static GRJIT_NativeResult thunk_binary_raw(void * context, uint64_t execution, u
   return raw_result ? float_result(r) : r;
 }
 
-/** Unary minus of a host-defined value: the interpreter's `NEG`, which stands nowhere and runs with the suspend mode. */
+/** Unary minus of a host-defined value: the interpreter's `NEG`, which stands nowhere and runs with the suspend mode. Anything else leaves before the call. */
 static GRJIT_NativeResult thunk_neg(void * context, uint64_t execution, uint64_t value) {
   GLTANG_Execution * exec = execution_from(context, execution);
+  if (!gltang_jit_is_custom(value)) {
+    return operand_guard(exec);
+  }
   exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_NEG];
   ++exec->jit_stats.value_calls;
   ++exec->jit_stats.custom_calls;
@@ -614,8 +635,18 @@ static GRJIT_NativeResult thunk_neg(void * context, uint64_t execution, uint64_t
  *     nothing (the jumps, and `OR` when the right side is the value) is recorded as discarded here, as
  *     the interpreter's CUSTOM_TRUTH_DISCARDED records it.
  */
+static GRJIT_NativeResult custom_truth(GLTANG_Execution * exec, uint64_t op, uint64_t value);
+
 static GRJIT_NativeResult thunk_truth(void * context, uint64_t execution, uint64_t op, uint64_t value) {
   GLTANG_Execution * exec = execution_from(context, execution);
+  if (!gltang_jit_is_custom(value)) {
+    return operand_guard(exec);  // no boolean and no instance: the test's guard exit
+  }
+  return custom_truth(exec, op, value);
+}
+
+/** thunk_truth past its operand's test: `value` is an instance, and `op` the instruction that tests it. */
+static GRJIT_NativeResult custom_truth(GLTANG_Execution * exec, uint64_t op, uint64_t value) {
   exec->pending_fuel += gltang_opcode_cost_table[op];
   ++exec->jit_stats.value_calls;
   ++exec->jit_stats.custom_calls;
@@ -646,6 +677,50 @@ static GRJIT_NativeResult thunk_truth(void * context, uint64_t execution, uint64
       break;
   }
   return finished(exec, answer, false);
+}
+
+/**
+ * A comparison and the conditional jump after it (`JMP_FALSE` or `JMP_TRUE`, `jump`), compiled as one past
+ * their inline path (build.c, emit_compare_jump): the interpreter's comparison, as thunk_binary runs it
+ * (with its stand and suspend mode: a request leaves before the call, at the comparison), then the
+ * jump's test of its answer, as the jump's own slow path makes it. A boolean is the answer (the jump's
+ * fuel charged); an instance's truth is its type's, standing at the jump (custom_truth, which charges the
+ * jump's fuel); anything else (an error the comparison made) is the jump's guard exit, a leave after the
+ * call with the comparison's value in its slot (GLTANG_JIT_STATUS_JUMP_GUARD), whose fuel the interpreter
+ * charges when it runs the jump. Compiled code jumps on GLTANG_V_TRUE.
+ */
+static GRJIT_NativeResult thunk_compare_test(void * context, uint64_t execution, uint64_t op, uint64_t jump, uint64_t a, uint64_t b) {
+  GLTANG_Execution * exec = execution_from(context, execution);
+  exec->pending_fuel += gltang_opcode_cost_table[op];
+  ++exec->jit_stats.value_calls;
+  GRJIT_NativeResult r = binary(exec, (GLTANG_Opcode)op, a, b);
+  if (r.status != GRJIT_NATIVE_OK) {
+    return r;
+  }
+  if (r.value == GLTANG_V_TRUE || r.value == GLTANG_V_FALSE) {
+    exec->pending_fuel += gltang_opcode_cost_table[jump];
+    return r;
+  }
+  if (gltang_jit_is_custom(r.value)) {
+    // The jump is the next instruction (one word on): its test stands there, as the interpreter's does.
+    // The answer is in no frame slot while its type's truth runs (a host callback, which may collect):
+    // it is held as a temporary, where the jump compiled on its own has it in the slot it tests.
+    // Where it cannot be held, the jump is left to the interpreter, which tests it from its slot: the
+    // leave after the call below, with nothing of the jump charged.
+    const size_t mark = gltang_vm_temp_mark(exec);
+    if (!gltang_vm_temp_push(exec, r.value)) {
+      gltang_jit_note_operand_guard(exec);
+      r.status = GLTANG_JIT_STATUS_JUMP_GUARD;
+      return r;
+    }
+    ++exec->current_offset;
+    r = custom_truth(exec, jump, r.value);
+    gltang_vm_temp_release(exec, mark);
+    return r;
+  }
+  gltang_jit_note_operand_guard(exec);
+  r.status = GLTANG_JIT_STATUS_JUMP_GUARD;
+  return r;
 }
 
 /**
@@ -815,9 +890,12 @@ static GRJIT_NativeResult thunk_iter_next(void * context, uint64_t execution, ui
   return answered(exec, item);
 }
 
-/** `SET_INDEX` of a host-defined container (compiled code exits for any other, as it did): the interpreter's store, `adopt` its flag. */
+/** `SET_INDEX` of a host-defined container (any other leaves before the call, the exit it was): the interpreter's store, `adopt` its flag. */
 static GRJIT_NativeResult thunk_set_index(void * context, uint64_t execution, uint64_t adopt, uint64_t container, uint64_t index, uint64_t value) {
   GLTANG_Execution * exec = execution_from(context, execution);
+  if (!gltang_jit_is_custom(container)) {
+    return operand_guard(exec);
+  }
   exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_SET_INDEX];
   ++exec->jit_stats.value_calls;
   ++exec->jit_stats.custom_calls;
@@ -838,6 +916,9 @@ static GRJIT_NativeResult thunk_set_index(void * context, uint64_t execution, ui
  */
 static GRJIT_NativeResult thunk_set_attr(void * context, uint64_t execution, uint64_t operand, uint64_t container, uint64_t value) {
   GLTANG_Execution * exec = execution_from(context, execution);
+  if (!gltang_jit_is_custom(container)) {
+    return operand_guard(exec);  // any other container: the exit it was
+  }
   const size_t mark = gltang_vm_temp_mark(exec);
   if (!gltang_vm_temp_push(exec, container) || !gltang_vm_temp_push(exec, value)) {
     gltang_vm_temp_release(exec, mark);
@@ -877,6 +958,9 @@ static GRJIT_NativeResult thunk_set_attr(void * context, uint64_t execution, uin
  */
 static GRJIT_NativeResult call_value(void * context, uint64_t callee, size_t argc, const uint64_t * args) {
   GLTANG_Execution * exec = gltang_vm_execution_of(context);
+  if (!gltang_jit_value_callable(callee)) {
+    return operand_guard(exec);  // a callee the thunk does not call: the exit this call was
+  }
   exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_CALL];
   if (gltang_v_is_custom(callee)) {
     ++exec->jit_stats.value_calls;
@@ -1077,8 +1161,10 @@ GRJIT_Result gltang_jit_natives_create(GLTANG_Execution * exec, GRJIT_NativeTabl
     r = add_suspending(table, (uint64_t)(uintptr_t)thunk_neg, neg_params, 1, GLTANG_JIT_NATIVE_NEG);
   }
   if (r == GRJIT_OK) {
+    // No suspend mode (a request in the type's `truthy` runs nested), but it leaves before the call for an
+    // operand that is no host-defined value (GLTANG_JIT_STATUS_OPERAND_GUARD).
     const GRJIT_Type truth_params[2] = {GRJIT_TYPE_I64, GRJIT_TYPE_REF};
-    r = add_native_flags(table, (uint64_t)(uintptr_t)thunk_truth, truth_params, 2, GLTANG_JIT_NATIVE_TRUTH, GRJIT_NATIVE_STATUS | GRJIT_NATIVE_REENTERS);
+    r = add_native_flags(table, (uint64_t)(uintptr_t)thunk_truth, truth_params, 2, GLTANG_JIT_NATIVE_TRUTH, GRJIT_NATIVE_STATUS | GRJIT_NATIVE_MAY_LEAVE_BEFORE | GRJIT_NATIVE_REENTERS);
   }
   if (r == GRJIT_OK) {
     // The raw side's operand is its 64 bits, an integer word; the other is a value word.
@@ -1131,6 +1217,11 @@ GRJIT_Result gltang_jit_natives_create(GLTANG_Execution * exec, GRJIT_NativeTabl
         r = GRJIT_ERR_INTERNAL;
       }
     }
+  }
+  if (r == GRJIT_OK) {
+    // Last: its id follows the value calls'.
+    const GRJIT_Type compare_test_params[4] = {GRJIT_TYPE_I64, GRJIT_TYPE_I64, GRJIT_TYPE_REF, GRJIT_TYPE_REF};
+    r = add_suspending(table, (uint64_t)(uintptr_t)thunk_compare_test, compare_test_params, 4, GLTANG_JIT_NATIVE_COMPARE_TEST);
   }
   if (r != GRJIT_OK) {
     grjit_native_table_free(table);

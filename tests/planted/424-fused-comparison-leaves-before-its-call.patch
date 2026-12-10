@@ -1,0 +1,16 @@
+# 424 a comparison compiled with its jump leaves before its call for an answer the jump cannot test
+# defect: the helper leaves before the call (the comparison's state), not after it at the jump, so the
+#   interpreter makes the comparison again: its type is asked twice and its fuel charged twice
+# caught by: the fused comparisons' exits, with the interpreter's fuel and answers (testJit_custom)
+#
+--- a/src/jit/natives.c
++++ b/src/jit/natives.c
+@@ -719,7 +719,7 @@
+     return r;
+   }
+   gltang_jit_note_operand_guard(exec);
+-  r.status = GLTANG_JIT_STATUS_JUMP_GUARD;
++  r.status = GLTANG_JIT_STATUS_OPERAND_GUARD;  /* planted: leaves before the call */
+   return r;
+ }
+ 

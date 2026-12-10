@@ -6,17 +6,12 @@
 #
 --- a/src/jit/build.c
 +++ b/src/jit/build.c
-@@ -3248,12 +3248,7 @@
-       guard_two_ints(c, i, d);
-       bin(c, GRJIT_OP_SAR, t[TMP_X], V(t[TMP_A]), I(4));
-       bin(c, GRJIT_OP_SAR, t[TMP_Y], V(t[TMP_B]), I(4));
+@@ -3288,7 +3288,7 @@
+       else {
+         guard(c, V(t[TMP_C]), i, d);
+       }
 -      guard_nonzero(c, t[TMP_Y], i, d);
--      if (slow_path) {
--        // The verifier's guard beside the remainder, which the branch above makes always hold.
--        c->guard_to_on = false;
--        guard_nonzero(c, t[TMP_Y], i, d);
--      }
-+      /* planted: no zero-divisor guard */
++      /* planted: no zero-divisor guard beside the remainder */
        bin(c, GRJIT_OP_REM_S, t[TMP_R], V(t[TMP_X]), V(t[TMP_Y]));
        box(c, T[d - 2u], t[TMP_R], GLTANG_TAG_INTEGER);
        add_fuel(c, cost);

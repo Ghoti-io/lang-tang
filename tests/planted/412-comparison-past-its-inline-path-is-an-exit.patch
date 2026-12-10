@@ -7,12 +7,12 @@
 #
 --- a/src/jit/build.c
 +++ b/src/jit/build.c
-@@ -3245,7 +3245,7 @@
+@@ -3306,7 +3306,7 @@
          }
          break;
        }
 -      const bool slow_path = c->natives_on;
 +      const bool slow_path = false;  /* planted: no slow path for a comparison */
-       GRJIT_BlockId slow = 0;
-       if (slow_path) {
-         begin_slow_path(c, &slow);
+       if (slow_path && compare_jump(c, i, d)) {
+         emit_compare_jump(c, i, d, cond);  // with the jump after it, which is not emitted again
+         break;
