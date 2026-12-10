@@ -2608,12 +2608,13 @@ static const FloatProgram programs[] = {
 };
 
 /* Which rule a program follows (see Policy): the float-returning programs with a loop exit once per call at
- * the return and are never discarded; the accumulator that starts from 0 leaves a raw source as an exit that
- * counts; the others exit nowhere. */
+ * the return and are never discarded; the others exit nowhere. (The accumulator that starts from 0, an integer
+ * the loop adds floats to, left at that mixed addition as an exit that counts, and was discarded at its eighth,
+ * until spec-tang-host-extensibility story 12 called the interpreter's operator from compiled code past every
+ * inline path: it exits nowhere now. The family's FK_E_NEG is the row that counts and is discarded.) */
 static Policy program_policy(int idx) {
   switch (idx) {
     case 0: case 3: case 4: case 11: return POL_EXPECTED;
-    case 2: return POL_COUNTED;
     default: return POL_NORMAL;
   }
 }
@@ -2666,7 +2667,7 @@ static uint64_t program_steady(int idx, int jit_on, int which, uint64_t iteratio
       (unsigned long long)(which == 0 ? 0u : float_timed()), (unsigned long long)n);
   set_expectations(p, n);
   /* The float-returning programs exit at every return (an exit that does not count); the integer-returning
-   * programs exit nowhere; the accumulator that starts from 0 counts an exit in every call. */
+   * programs exit nowhere, the accumulator that starts from 0 among them. */
   const uint64_t calls = which == 0 ? 1u : 1u + float_warm() + float_timed();
   want_set(jit_on, program_policy(idx), calls);
   uint64_t sink = steady_run_x(source, p->is_float ? GLTANG_KIND_FLOAT : GLTANG_KIND_INTEGER, 0, jit_on ? 2 : 0, 4,
@@ -2722,7 +2723,10 @@ typedef enum {
   FK_E_NANINT,  /* return x as int; x = NaN                             an error at every call, made by the cast's helper in compiled code: not an exit since
                  * spec-template-compiled story 4 (the row keeps its name, "float-exit-nanint", which the performance history keys on) */
   FK_E_MOD,     /* return x % 2.0;                                      an error at every call */
-  FK_E_STR,     /* return x * "a";                                      an error at every call */
+  FK_E_STR,     /* return x * "a";                                      an error at every call, the interpreter's operator called
+                 * from compiled code: not an exit since spec-tang-host-extensibility story 12 */
+  FK_E_NEG,     /* return -x; x = "a"                                   an error at every call, an exit that counts: discarded at the
+                 * eighth (unary minus past its small-integer path leaves compiled code) */
   FK_N_INFSUB,  /* y = x * 1.0; z = y - y; z != z ? 1 : 0; x = inf      NaN arithmetic over raw operands: not an exit */
   FK_N_ZERODIV, /* z = 0.0; (z / x) as int; x = 2.0                     a zero result: not an exit */
   FK_TOPONLY,   /* only the top level runs: it declares g and never calls it (the cost of compiling the top level alone) */
@@ -2761,6 +2765,7 @@ static void family_function(FamilyKind k, unsigned loop, char * out, size_t size
     case FK_E_NANINT: snprintf(out, size, "function g(x) { return x as int; }"); return;
     case FK_E_MOD: snprintf(out, size, "function g(x) { return x %% 2.0; }"); return;
     case FK_E_STR: snprintf(out, size, "function g(x) { return x * \"a\"; }"); return;
+    case FK_E_NEG: snprintf(out, size, "function g(x) { return -x; }"); return;
     case FK_N_INFSUB: snprintf(out, size, "function g(x) { y = x * 1.0; z = y - y; return z != z ? 1 : 0; }"); return;
     case FK_N_ZERODIV: snprintf(out, size, "function g(x) { z = 0.0; return (z / x) as int; }"); return;
     case FK_TOPONLY: snprintf(out, size, "function g() { return 1.5; }"); return;
@@ -2778,7 +2783,7 @@ static Policy family_policy(FamilyKind k, unsigned loop) {
     case FK_E_DIV0: case FK_E_MOD: return POL_DECLINED; /* a loop-free function that ends at the exit that boxes a raw operand */
     /* A NaN float object cast to int was a counted guard exit at every call until spec-template-compiled
      * story 4: it is now the interpreter's cast called from compiled code, so it makes the error with no exit. */
-    case FK_E_STR: return POL_COUNTED;
+    case FK_E_NEG: return POL_COUNTED;
     case FK_CALLER: return POL_REMEMBERED;
     default: return POL_NORMAL;
   }
@@ -2792,6 +2797,7 @@ static const char * family_prelude(FamilyKind k) {
     case FK_E_NANINT: return "y = 1000.0; k = 0; while (k < 400) { y = y * 10.0; k = k + 1; } av = y - y;";
     case FK_N_INFSUB: return "y = 1000.0; k = 0; while (k < 400) { y = y * 10.0; k = k + 1; } av = y;";
     case FK_N_ZERODIV: return "av = 2.0;";
+    case FK_E_NEG: return "av = \"a\";";
     case FK_CALLER: case FK_TOPONLY: return "av = 0;";
     case FK_GLOBAL: return "gv = 0;";
     default: return "av = 1.5;";
@@ -2842,6 +2848,7 @@ static GLTANG_ValueKind family_expectation(FamilyKind k, unsigned loop) {
     case FK_E_NANINT:
     case FK_E_MOD:
     case FK_E_STR:
+    case FK_E_NEG:
       /* No C reference exists for an error value: the check is its kind, and the exit counters of
        * the case say where the error came from: compiled code's guard, the interpreter after a box exit,
        * or (FK_E_NANINT, since spec-template-compiled story 4) the cast's helper, with no exit at all. */
@@ -2951,6 +2958,7 @@ FAMILY_FUNCTIONS(f_div0, FK_E_DIV0, 0u)
 FAMILY_FUNCTIONS(f_nanint, FK_E_NANINT, 0u)
 FAMILY_FUNCTIONS(f_mod, FK_E_MOD, 0u)
 FAMILY_FUNCTIONS(f_str, FK_E_STR, 0u)
+FAMILY_FUNCTIONS(f_negstr, FK_E_NEG, 0u)
 FAMILY_FUNCTIONS(f_infsub, FK_N_INFSUB, 0u)
 FAMILY_FUNCTIONS(f_zerodiv, FK_N_ZERODIV, 0u)
 
@@ -3285,6 +3293,7 @@ static const Case cases[] = {
     STEADY_FAMILY_ROWS("float-exit-nanint", f_nanint, 500u)
     STEADY_FAMILY_ROWS("float-exit-mod", f_mod, 500u)
     STEADY_FAMILY_ROWS("float-exit-str", f_str, 500u)
+    STEADY_FAMILY_ROWS("counted-exit-neg-str", f_negstr, 500u)
     STEADY_FAMILY_ROWS("float-exit-ctl-infsub", f_infsub, 500u)
     STEADY_FAMILY_ROWS("float-exit-ctl-zerodiv", f_zerodiv, 500u)
     {"float-request-slice30-interpreted", request_s30_i, 5u, 1u},
