@@ -13,6 +13,7 @@
 #include "description_harness.h"
 
 #include <ghoti.io/cutil/memory.h>
+#include <ghoti.io/runtime-core/b/handles.h>
 
 #include <functional>
 #include <map>
@@ -650,6 +651,168 @@ TEST(Persistent, ASnapshotIsRefusedWhileOneIsHeld) {
   GLTANG_Snapshot * snapshot = nullptr;
   EXPECT_EQ(gltang_snapshot_take(context.execution, &snapshot), GLTANG_ERR_UNSUPPORTED);
   EXPECT_EQ(snapshot, nullptr);
+}
+
+TEST(Persistent, AHostReleasesOneWithTheExecutionOutsideACallbackAndNotOnceTheExecutionIsDestroyed) {
+  // What a host whose object held a persistent does when that object goes between runs (a WebAssembly binding
+  // destroyed outside any call): the release is the execution's, with no callback open.
+  GLTANG_Persistent first = {0, 0}, second = {0, 0};
+  Native n, check;
+  n.hook = [&](GLTANG_NativeCall * call) {
+    GLTANG_Handle h;
+    EXPECT_EQ(gltang_handle_make_string(call, "held", 4, GLTANG_UNICODE_STRING_TYPE_TRUSTED, &h), GLTANG_OK);
+    EXPECT_EQ(gltang_handle_promote(call, h, &first), GLTANG_OK);
+    EXPECT_EQ(gltang_handle_promote(call, h, &second), GLTANG_OK);
+    gltang_call_return_null(call);
+    return true;
+  };
+  Compiled compiled("use f; f();");
+  Context context(compiled.program);
+  add(context, "f", n);
+  ASSERT_TRUE(context.execute());
+  EXPECT_EQ(gltang_execution_persistent_release(context.execution, first), GLTANG_OK);
+  EXPECT_EQ(gltang_execution_persistent_release(context.execution, first), GLTANG_ERR_INVALID) << "released twice";
+  EXPECT_EQ(gltang_execution_persistent_release(context.execution, GLTANG_Persistent{99, 1}), GLTANG_ERR_INVALID) << "forged";
+  EXPECT_EQ(gltang_execution_persistent_release(nullptr, second), GLTANG_ERR_INVALID);
+  GRCORE_HandleToken token = GRCORE_HANDLE_TOKEN_INIT;
+  GRCORE_HandleHolder self = GRCORE_HANDLE_HOLDER_INIT;
+  GRCORE_HandleTable * table = grcore_group_handles(context.group);
+  ASSERT_EQ(grcore_handles_enroll(table, context.context, &self), GRCORE_OK);
+  EXPECT_EQ(gltang_execution_pin_persistent(context.execution, first, self, &token), GLTANG_ERR_INVALID) << "a released persistent pins nothing";
+  // The execution ended early: its persistents went with it, and a release of one is refused, not undefined.
+  gltang_execution_destroy(context.execution);
+  EXPECT_EQ(gltang_execution_persistent_release(context.execution, second), GLTANG_ERR_INVALID);
+  EXPECT_EQ(gltang_execution_pin_persistent(context.execution, second, self, &token), GLTANG_ERR_INVALID);
+}
+
+// ---------------------------------------------------------------------------
+// Values held from another context (the cross-heap handle table)
+// ---------------------------------------------------------------------------
+
+TEST(CrossHeap, AValuePinnedFromACallbackResolvesAfterCollectionsUntilTheTokenIsReleased) {
+  // In a heap whose own codec is Tang's and in one whose codec is another engine's: the entry is pinned with Tang's
+  // codec, so the tagged string survives the collections (and the moves, in the relocation arm) either way.
+  for (bool foreign : {false, true}) {
+    SCOPED_TRACE(foreign ? "a heap with another engine's codec" : "a heap with Tang's codec");
+    GRCORE_HandleHolder self = GRCORE_HANDLE_HOLDER_INIT;
+    GRCORE_HandleToken token = GRCORE_HANDLE_TOKEN_INIT;
+    Native pin, back;
+    pin.hook = [&](GLTANG_NativeCall * call) {
+      GLTANG_Handle h, e;
+      EXPECT_EQ(gltang_handle_make_array(call, 0, &h), GLTANG_OK);
+      EXPECT_EQ(gltang_handle_make_string(call, "pinned <1>", 10, GLTANG_UNICODE_STRING_TYPE_HTML, &e), GLTANG_OK);
+      EXPECT_EQ(gltang_handle_array_push(call, h, e), GLTANG_OK);
+      EXPECT_EQ(gltang_call_pin(call, h, self, &token), GLTANG_OK);
+      gltang_call_return_null(call);
+      return true;
+    };
+    back.hook = [&](GLTANG_NativeCall * call) {
+      GLTANG_Handle h, e;
+      EXPECT_EQ(gltang_call_resolve(call, token, &h), GLTANG_OK);
+      EXPECT_EQ(gltang_handle_array_get(call, h, 0, &e), GLTANG_OK);
+      gltang_call_return_handle(call, e);
+      return true;
+    };
+    Config config = forced_torture();
+    config.foreign_heap_codec = foreign;
+    Compiled compiled(
+        "use pin; use back; pin(); junk = \"\"; for (i = 0; i < 200; i += 1) { junk = junk + \"garbage \" + i; } print(back()); print(\"|\"); print(back());");
+    ASSERT_TRUE(compiled.ok());
+    Context context(compiled.program, config);
+    ASSERT_TRUE(context.ok());
+    GRCORE_HandleTable * table = grcore_group_handles(context.group);
+    ASSERT_EQ(grcore_handles_enroll(table, context.context, &self), GRCORE_OK);
+    add(context, "pin", pin);
+    add(context, "back", back);
+    ASSERT_TRUE(context.execute());
+    EXPECT_EQ(context.raw(), "pinned <1>|pinned <1>");
+    EXPECT_EQ(context.rendered(), "pinned &lt;1&gt;|pinned &lt;1&gt;") << "the string's tag came back with it";
+    // Outside a callback: into a persistent, and pinned again from it, a second entry independent of the first.
+    GLTANG_Persistent kept = {0, 0};
+    ASSERT_EQ(gltang_execution_resolve_persistent(context.execution, token, &kept), GLTANG_OK);
+    GRCORE_HandleToken again = GRCORE_HANDLE_TOKEN_INIT;
+    ASSERT_EQ(gltang_execution_pin_persistent(context.execution, kept, self, &again), GLTANG_OK);
+    EXPECT_EQ(grcore_handles_count(table), 2u);
+    EXPECT_EQ(grcore_handles_release(table, token, context.context), GRCORE_HANDLE_LIVE);
+    GLTANG_Persistent none_kept = {0, 0};
+    EXPECT_EQ(gltang_execution_resolve_persistent(context.execution, token, &none_kept), GLTANG_ERR_INVALID) << "a released token";
+    EXPECT_EQ(gltang_execution_persistent_release(context.execution, kept), GLTANG_OK);
+    GLTANG_Persistent from_again = {0, 0};
+    EXPECT_EQ(gltang_execution_resolve_persistent(context.execution, again, &from_again), GLTANG_OK) << "the second entry outlives the persistent it was pinned from";
+    EXPECT_EQ(grcore_handles_release(table, again, context.context), GRCORE_HANDLE_LIVE);
+    EXPECT_EQ(grcore_handles_count(table), 0u);
+  }
+}
+
+TEST(CrossHeap, AnotherContextHoldsTheTokenCannotResolveItAndItsDestructionReleasesIt) {
+  GRCORE_HandleHolder other_name = GRCORE_HANDLE_HOLDER_INIT;
+  GRCORE_HandleToken token = GRCORE_HANDLE_TOKEN_INIT;
+  Native pin;
+  pin.hook = [&](GLTANG_NativeCall * call) {
+    GLTANG_Handle h;
+    EXPECT_EQ(gltang_handle_make_integer(call, 42, &h), GLTANG_OK);
+    EXPECT_EQ(gltang_call_pin(call, h, other_name, &token), GLTANG_OK);
+    gltang_call_return_null(call);
+    return true;
+  };
+  Compiled compiled("use pin; pin();");
+  Context context(compiled.program);
+  ASSERT_TRUE(context.ok());
+  GRCORE_Options * options = nullptr;
+  ASSERT_EQ(grcore_options_create(&context.tracker.allocator, &options), GRCORE_OK);
+  GRCORE_Context * other = nullptr;
+  ASSERT_EQ(grcore_context_create(context.group, options, &other), GRCORE_OK);
+  grcore_options_destroy(options);
+  GRCORE_HandleTable * table = grcore_group_handles(context.group);
+  ASSERT_EQ(grcore_handles_enroll(table, other, &other_name), GRCORE_OK);
+  add(context, "pin", pin);
+  ASSERT_TRUE(context.execute());
+  EXPECT_EQ(grcore_handles_inspect(table, token, other, nullptr, nullptr), GRCORE_HANDLE_LIVE) << "the holder sees a live token";
+  uint64_t word = 0;
+  EXPECT_EQ(grcore_handles_resolve(table, token, other, &word), GRCORE_HANDLE_FOREIGN) << "and cannot read the value";
+  GLTANG_Persistent kept = {0, 0};
+  EXPECT_EQ(gltang_execution_resolve_persistent(context.execution, token, &kept), GLTANG_OK) << "the owner can";
+  EXPECT_EQ(gltang_execution_persistent_release(context.execution, kept), GLTANG_OK);
+  EXPECT_EQ(grcore_context_destroy(other), GRCORE_OK);
+  EXPECT_EQ(gltang_execution_resolve_persistent(context.execution, token, &kept), GLTANG_ERR_INVALID) << "the holder's destruction released it";
+  EXPECT_EQ(grcore_handles_count(table), 0u);
+}
+
+TEST(CrossHeap, APinIsRefusedForABadHolderABadHandleAndPastTheLimitAndAForgedTokenResolvesNothing) {
+  GRCORE_HandleHolder self = GRCORE_HANDLE_HOLDER_INIT;
+  std::vector<GLTANG_Result> results;
+  GLTANG_Result forged_resolve = GLTANG_OK;
+  Native n;
+  n.hook = [&](GLTANG_NativeCall * call) {
+    GLTANG_Handle h;
+    EXPECT_EQ(gltang_handle_make_integer(call, 7, &h), GLTANG_OK);
+    GRCORE_HandleToken t = GRCORE_HANDLE_TOKEN_INIT;
+    results.push_back(gltang_call_pin(call, h, GRCORE_HandleHolder GRCORE_HANDLE_HOLDER_INIT, &t));  // no holder
+    results.push_back(gltang_call_pin(call, GLTANG_Handle{0, 0}, self, &t));                        // no handle
+    results.push_back(gltang_call_pin(call, h, self, nullptr));                                    // no out
+    results.push_back(gltang_call_pin(call, h, self, &t));                                         // the one allowed
+    results.push_back(gltang_call_pin(call, h, self, &t));                                         // past the limit
+    GLTANG_Handle g;
+    forged_resolve = gltang_call_resolve(call, GRCORE_HandleToken{12345, 0, 1}, &g);
+    gltang_call_return_null(call);
+    return true;
+  };
+  Compiled compiled("use f; f();");
+  Context context(compiled.program);
+  ASSERT_TRUE(context.ok());
+  GRCORE_HandleTable * table = grcore_group_handles(context.group);
+  ASSERT_EQ(grcore_handles_enroll(table, context.context, &self), GRCORE_OK);
+  ASSERT_EQ(grcore_handles_set_limits(table, 1, GRCORE_HANDLES_UNLIMITED), GRCORE_OK);
+  add(context, "f", n);
+  ASSERT_TRUE(context.execute());
+  ASSERT_EQ(results.size(), 5u);
+  EXPECT_EQ(results[0], GLTANG_ERR_INVALID);
+  EXPECT_EQ(results[1], GLTANG_ERR_INVALID);
+  EXPECT_EQ(results[2], GLTANG_ERR_INVALID);
+  EXPECT_EQ(results[3], GLTANG_OK);
+  EXPECT_EQ(results[4], GLTANG_ERR_LIMIT);
+  EXPECT_EQ(forged_resolve, GLTANG_ERR_INVALID);
+  EXPECT_EQ(grcore_handles_count(table), 1u) << "only the allowed pin made an entry";
 }
 
 // ---------------------------------------------------------------------------

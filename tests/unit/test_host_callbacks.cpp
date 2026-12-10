@@ -115,7 +115,7 @@ TEST(HandleLabels, ANoGcFunctionNeverCollectsUnderTortureAndAMayGcOneThatAllocat
   GLTANG_Handle c = {0, 0};
   unsigned char bytes[8] = {1, 2, 3, 4, 5, 6, 7, 8};
   std::map<std::string, Case> table;
-#define CASE(fn, allocates, ...) table[#fn] = {allocates, [&](GLTANG_NativeCall * call, GLTANG_Handle s, GLTANG_Handle a, GLTANG_Handle m) { (void)s; (void)a; (void)m; __VA_ARGS__; }}
+#define CASE(fn, allocates, ...) table[#fn] = {allocates, [&](GLTANG_NativeCall * call, GLTANG_Handle s, GLTANG_Handle a, GLTANG_Handle m) { (void)call; (void)s; (void)a; (void)m; __VA_ARGS__; }}
   GLTANG_Handle out;
   size_t length;
   bool found;
@@ -160,6 +160,16 @@ TEST(HandleLabels, ANoGcFunctionNeverCollectsUnderTortureAndAMayGcOneThatAllocat
   CASE(gltang_handle_promote, false, (void)gltang_handle_promote(call, s, &persistent));
   CASE(gltang_persistent_get, false, (void)gltang_persistent_get(call, persistent, &out));
   CASE(gltang_persistent_release, false, (void)gltang_persistent_release(call, persistent));
+  CASE(gltang_execution_persistent_release, false, (void)gltang_execution_persistent_release(context.execution, persistent));
+  // The cross-heap table: this context holds what it pins (the holder is enrolled before the run).
+  GRCORE_HandleHolder self = GRCORE_HANDLE_HOLDER_INIT;
+  ASSERT_EQ(grcore_handles_enroll(grcore_group_handles(context.group), context.context, &self), GRCORE_OK);
+  GRCORE_HandleToken token = GRCORE_HANDLE_TOKEN_INIT;
+  GLTANG_Persistent resolved = {0, 0};
+  CASE(gltang_call_pin, false, (void)gltang_call_pin(call, a, self, &token));
+  CASE(gltang_call_resolve, false, (void)gltang_call_resolve(call, token, &out));
+  CASE(gltang_execution_pin_persistent, false, (void)gltang_execution_pin_persistent(context.execution, persistent, self, &token));
+  CASE(gltang_execution_resolve_persistent, false, (void)gltang_execution_resolve_persistent(context.execution, token, &resolved));
   CASE(gltang_call_poll, false, (void)gltang_call_poll(call, 1));
   // Refused (the probe is not resumable): it reads the handles and makes nothing.
   CASE(gltang_call_guest, false, (void)gltang_call_guest(call, s, nullptr, 0, 0, s));
@@ -217,7 +227,7 @@ TEST(HandleLabels, ANoGcFunctionNeverCollectsUnderTortureAndAMayGcOneThatAllocat
         increased += after.collections > before.collections;
       }
       // A table row restores what the next one expects.
-      if (f.name == "gltang_persistent_release") {
+      if (f.name == "gltang_persistent_release" || f.name == "gltang_execution_persistent_release") {
         EXPECT_EQ(gltang_handle_promote(call, s, &persistent), GLTANG_OK);
       }
     }

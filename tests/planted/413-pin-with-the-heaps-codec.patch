@@ -1,0 +1,16 @@
+# 413 a Tang value is pinned into the cross-heap table with the heap's codec
+# defect: gltang_call_pin and gltang_execution_pin_persistent pin with the collector's default codec and not
+#   Tang's, so in a heap whose own codec is another engine's the table's root source misreads the word
+# caught by: the pinned string resolved after collections in a heap with another engine's codec (testHandles)
+#
+--- a/src/vm/handle.c
++++ b/src/vm/handle.c
+@@ -1261,7 +1261,7 @@
+  */
+ static GLTANG_Result pin_value(GLTANG_Execution * exec, GLTANG_Value v, GRCORE_HandleHolder holder, GRCORE_HandleToken * out) {
+   GRCORE_HandleToken token = GRCORE_HANDLE_TOKEN_INIT;
+-  const GLTANG_Result r = from_grcore(grcore_handles_pin_codec(handle_table(exec), exec->context, holder, (uint64_t)v, &gltang_codec, &token));
++  const GLTANG_Result r = from_grcore(grcore_handles_pin_codec(handle_table(exec), exec->context, holder, (uint64_t)v, NULL, &token)  /* planted: the heap's codec */);
+   if (r == GLTANG_OK) {
+     *out = token;
+   }

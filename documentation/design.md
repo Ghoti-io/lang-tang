@@ -925,6 +925,32 @@ snapshot is refused while one is live, or while the execution owns a run-time
 library or native (an image cannot name them: they are the host's own pointers,
 with no name another process could resolve).
 
+A persistent handle is released from a callback (`gltang_persistent_release`)
+or, by a host whose object that held it goes between runs, with the execution
+(`gltang_execution_persistent_release`, valid while the execution is not
+destroyed; once the context is destroyed the execution is freed with it). A
+WebAssembly binding destroyed outside any call is the case that needs the
+second: without it its persistents would live until the execution ends.
+
+**Values held from another context.** A Tang value reaches another context
+only through the group's cross-heap handle table (runtime-core `b/handles.h`),
+never as a pointer. `gltang_call_pin` (a callback's handle) and
+`gltang_execution_pin_persistent` (outside a callback) pin the value word, owned
+by the execution's context, for a holder named by its `GRCORE_HandleHolder`; the
+holder keeps only the token. `gltang_call_resolve` (into the callback's scope)
+and `gltang_execution_resolve_persistent` (into a new persistent) turn a token
+this context owns back into the value, on the owner's thread: an untrusted
+module in a context of its own asks the owner, which resolves at its next
+callback. The word is Tang's own tagged value, pinned with Tang's codec
+(`grcore_handles_pin_codec`, as the execution's root source and every Tang heap
+type name it), so it is read right in a heap whose own codec is another
+engine's, and the table's root source keeps it alive and updates it when the
+heap moves it; releasing and inspecting a token
+are runtime-core's calls. A persistent and a table entry pinned from it are
+independent. Planted 413 (a pin made with the heap's codec, misread in a heap
+shared with another engine) and 414 (a release with the execution that frees
+nothing) gate them.
+
 **The state is lazy.** Everything the handle API keeps for an execution (the frames, the serial counter, the limits, the persistent table, the libraries and native records it owns) is one `GLTANG_HandleState`, made when a callback first asks for a handle; the execution holds one pointer. The first version put the fields in the execution itself, which grew it past 1,032 bytes, the largest block glibc's per-thread cache serves, and cost every engine of a request 400 instructions to make and free (`workaround-list-20-precompiled` +1.3%); the pointer keeps the execution at 1,000 bytes.
 
 **The call object** gained `scope`, the index of its first frame, and two flags

@@ -1,0 +1,17 @@
+# 414 a persistent released with the execution stays held
+# defect: gltang_execution_persistent_release answers OK and frees nothing, so a host's object that goes
+#   between runs keeps its value alive until the execution ends
+# caught by: the release outside a callback, refused the second time (testHandles)
+#
+--- a/src/vm/handle.c
++++ b/src/vm/handle.c
+@@ -1233,8 +1233,7 @@
+   if (!execution || execution->destroyed || !persistent_ok(execution, persistent)) {
+     return GLTANG_ERR_INVALID;
+   }
+-  persistent_drop(execution, persistent);
+-  return GLTANG_OK;
++  return GLTANG_OK;  /* planted: nothing is freed */
+ }
+ 
+ // ---------------------------------------------------------------------------

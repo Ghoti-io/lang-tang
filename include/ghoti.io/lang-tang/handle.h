@@ -86,6 +86,7 @@
 #include <ghoti.io/lang-tang/core.h>
 #include <ghoti.io/lang-tang/encoding.h>
 #include <ghoti.io/lang-tang/valuekind.h>
+#include <ghoti.io/runtime-core/b/handles.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -94,6 +95,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** @brief The execution (execution.h); declared here for the calls made outside a callback. */
+typedef struct GLTANG_Execution GLTANG_Execution;
 
 /** @brief A named table of members. Opaque; reference counted (library.h). */
 typedef struct GLTANG_Library GLTANG_Library;
@@ -778,6 +782,99 @@ GLTANG_API GLTANG_Result gltang_persistent_get(GLTANG_NativeCall * call,
  */
 GLTANG_API GLTANG_Result gltang_persistent_release(
     GLTANG_NativeCall * call, GLTANG_Persistent persistent);
+
+/**
+ * @brief Releases a persistent handle outside a host callback: what a host
+ *   does when the object that held it goes (a binding destroyed between runs).
+ *
+ * Callable while the execution is new, idle, paused or finished, and from
+ * inside one of its callbacks, on the thread that owns its context.
+ *
+ * @no_gc
+ * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for a NULL execution, a released
+ *   or foreign persistent, or an execution ended by ::gltang_execution_destroy
+ *   (whose persistents went with it). Once the *context* is destroyed the
+ *   execution is freed with it and the pointer must not be passed at all: a
+ *   host that can outlive the context checks for that itself.
+ */
+GLTANG_API GLTANG_Result gltang_execution_persistent_release(
+    GLTANG_Execution * execution, GLTANG_Persistent persistent);
+
+/** @} */
+
+/**
+ * @name Values held from another context (the cross-heap handle table)
+ *
+ * A context holds a value of another context's heap only through the group's
+ * handle table (runtime-core `b/handles.h`), never through a pointer. These
+ * calls put a Tang value into the table and take it out again: the owner is
+ * the execution's context, the value word is Tang's own (pinned with Tang's
+ * codec, so a heap shared with another engine reads it right), and the table
+ * keeps it a root of this heap (updated as the heap moves it) for as long as the
+ * entry exists. The holder keeps the ::GRCORE_HandleToken, which only the
+ * owner can turn back into the value, on its own thread: a holder that wants
+ * the value read or called asks the owner, which resolves the token in its
+ * next callback. Releasing and inspecting a token are runtime-core's own
+ * (::grcore_handles_release, ::grcore_handles_inspect, with the releasing
+ * party's context). Every call here is made on the thread that owns the
+ * execution's context, charges no fuel and does not collect.
+ * @{
+ */
+
+/**
+ * @brief Pins a callback's value into the handle table for `holder`.
+ *
+ * @no_gc
+ * @param call The callback.
+ * @param handle A handle in this callback's scope.
+ * @param holder The context to hand the token to, as named by
+ *   ::grcore_handles_enroll on its own thread; may be this context's.
+ * @param out Receives the token. Written only on success.
+ * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for a NULL argument, a handle
+ *   that is not this scope's, a malformed holder or one that is gone;
+ *   ::GLTANG_ERR_LIMIT for the table's limits; ::GLTANG_ERR_OOM.
+ */
+GLTANG_API GLTANG_Result gltang_call_pin(GLTANG_NativeCall * call,
+    GLTANG_Handle handle, GRCORE_HandleHolder holder, GRCORE_HandleToken * out);
+
+/**
+ * @brief A handle, in this callback's scope, to the value of a token this
+ *   execution's context owns.
+ *
+ * @no_gc
+ * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for a NULL argument or a token
+ *   this context does not own (released, stale, forged, another table's, or
+ *   one this context only holds); ::GLTANG_ERR_LIMIT when the scope is full.
+ */
+GLTANG_API GLTANG_Result gltang_call_resolve(GLTANG_NativeCall * call,
+    GRCORE_HandleToken token, GLTANG_Handle * out);
+
+/**
+ * @brief Pins a persistent handle's value for `holder`, outside a callback.
+ *
+ * The persistent and the table entry are independent: either may be released
+ * first.
+ *
+ * @no_gc
+ * @return As ::gltang_call_pin, and ::GLTANG_ERR_INVALID for a released or
+ *   foreign persistent or a destroyed execution.
+ */
+GLTANG_API GLTANG_Result gltang_execution_pin_persistent(
+    GLTANG_Execution * execution, GLTANG_Persistent persistent,
+    GRCORE_HandleHolder holder, GRCORE_HandleToken * out);
+
+/**
+ * @brief Resolves a token this execution's context owns into a new persistent
+ *   handle, outside a callback.
+ *
+ * @no_gc It makes a table slot.
+ * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID as for ::gltang_call_resolve, or a
+ *   destroyed execution; ::GLTANG_ERR_LIMIT for a full persistent table or the
+ *   context's memory.
+ */
+GLTANG_API GLTANG_Result gltang_execution_resolve_persistent(
+    GLTANG_Execution * execution, GRCORE_HandleToken token,
+    GLTANG_Persistent * out);
 
 /** @} */
 

@@ -44,6 +44,7 @@
 #include <ghoti.io/lang-tang/macros.h>
 
 #include <string.h>
+#include <ghoti.io/runtime-core/b/handles.h>
 #include <ghoti.io/runtime-heap/id.h>
 #include "../library/continuations.h"
 #include "vm_internal.h"
@@ -1155,13 +1156,8 @@ static bool persistent_room(GLTANG_Execution * exec, GLTANG_HandleState * hs) {
   return true;
 }
 
-GLTANG_Result gltang_handle_promote(GLTANG_NativeCall * call, GLTANG_Handle handle, GLTANG_Persistent * out) {
-  bool ok;
-  GLTANG_Value v = gltang_vm_handle_value(call, handle, &ok);
-  if (!ok || !out) {
-    return GLTANG_ERR_INVALID;
-  }
-  GLTANG_Execution * exec = call->exec;
+/** A persistent slot for `v`: the one promotion, from a callback's handle or from the cross-heap table. */
+static GLTANG_Result persistent_take(GLTANG_Execution * exec, GLTANG_Value v, GLTANG_Persistent * out) {
   GLTANG_HandleState * hs = state_of(exec);
   if (!hs) {
     return GLTANG_ERR_LIMIT;
@@ -1188,6 +1184,15 @@ GLTANG_Result gltang_handle_promote(GLTANG_NativeCall * call, GLTANG_Handle hand
   return GLTANG_OK;
 }
 
+GLTANG_Result gltang_handle_promote(GLTANG_NativeCall * call, GLTANG_Handle handle, GLTANG_Persistent * out) {
+  bool ok;
+  GLTANG_Value v = gltang_vm_handle_value(call, handle, &ok);
+  if (!ok || !out) {
+    return GLTANG_ERR_INVALID;
+  }
+  return persistent_take(call->exec, v, out);
+}
+
 static bool persistent_ok(const GLTANG_Execution * exec, GLTANG_Persistent p) {
   const GLTANG_HandleState * hs = exec->handles;
   return hs && p.index < hs->persistent_used && (p.generation & 1u) && hs->persistent_generation[p.index] == p.generation;
@@ -1205,17 +1210,110 @@ GLTANG_Result gltang_persistent_get(GLTANG_NativeCall * call, GLTANG_Persistent 
   return r;
 }
 
-GLTANG_Result gltang_persistent_release(GLTANG_NativeCall * call, GLTANG_Persistent persistent) {
-  if (!call || !persistent_ok(call->exec, persistent)) {
-    return GLTANG_ERR_INVALID;
-  }
-  GLTANG_HandleState * hs = call->exec->handles;
+/** Frees a persistent slot that persistent_ok accepted. */
+static void persistent_drop(GLTANG_Execution * exec, GLTANG_Persistent persistent) {
+  GLTANG_HandleState * hs = exec->handles;
   hs->persistent[persistent.index] = 0;
   ++hs->persistent_generation[persistent.index];   // even: free
   hs->persistent_next[persistent.index] = hs->persistent_free;
   hs->persistent_free = persistent.index + 1u;
   --hs->persistent_live;
+}
+
+GLTANG_Result gltang_persistent_release(GLTANG_NativeCall * call, GLTANG_Persistent persistent) {
+  if (!call || !persistent_ok(call->exec, persistent)) {
+    return GLTANG_ERR_INVALID;
+  }
+  persistent_drop(call->exec, persistent);
   return GLTANG_OK;
+}
+
+GLTANG_Result gltang_execution_persistent_release(GLTANG_Execution * execution, GLTANG_Persistent persistent) {
+  // A destroyed execution's handle state is gone (gltang_vm_handles_destroy), and every persistent with it.
+  if (!execution || execution->destroyed || !persistent_ok(execution, persistent)) {
+    return GLTANG_ERR_INVALID;
+  }
+  persistent_drop(execution, persistent);
+  return GLTANG_OK;
+}
+
+// ---------------------------------------------------------------------------
+// The cross-heap handle table (runtime-core b/handles.h)
+// ---------------------------------------------------------------------------
+
+static GRCORE_HandleTable * handle_table(const GLTANG_Execution * exec) {
+  return grcore_group_handles(grcore_context_group(exec->context));
+}
+
+static GLTANG_Result from_grcore(GRCORE_Result r) {
+  switch (r) {
+    case GRCORE_OK: return GLTANG_OK;
+    case GRCORE_ERR_LIMIT: return GLTANG_ERR_LIMIT;
+    case GRCORE_ERR_OOM: return GLTANG_ERR_OOM;
+    default: return GLTANG_ERR_INVALID;
+  }
+}
+
+/**
+ * Pins a value word of this execution's heap for `holder`. The word is Tang's own, pinned with Tang's codec (as the
+ * execution's root source and every Tang heap type name it), so it is read this way whatever the heap's own codec
+ * is; the table's root source keeps it up to date as the heap moves it.
+ */
+static GLTANG_Result pin_value(GLTANG_Execution * exec, GLTANG_Value v, GRCORE_HandleHolder holder, GRCORE_HandleToken * out) {
+  GRCORE_HandleToken token = GRCORE_HANDLE_TOKEN_INIT;
+  const GLTANG_Result r = from_grcore(grcore_handles_pin_codec(handle_table(exec), exec->context, holder, (uint64_t)v, &gltang_codec, &token));
+  if (r == GLTANG_OK) {
+    *out = token;
+  }
+  return r;
+}
+
+/** The value word of a token this execution's context owns; false for any token it cannot resolve. */
+static bool resolve_value(GLTANG_Execution * exec, GRCORE_HandleToken token, GLTANG_Value * out) {
+  uint64_t word = 0;
+  if (grcore_handles_resolve(handle_table(exec), token, exec->context, &word) != GRCORE_HANDLE_LIVE) {
+    return false;
+  }
+  *out = (GLTANG_Value)word;
+  return true;
+}
+
+GLTANG_Result gltang_call_pin(GLTANG_NativeCall * call, GLTANG_Handle handle, GRCORE_HandleHolder holder, GRCORE_HandleToken * out) {
+  bool ok = false;
+  const GLTANG_Value v = call ? gltang_vm_handle_value(call, handle, &ok) : 0;
+  if (!call || !ok || !out) {
+    return GLTANG_ERR_INVALID;
+  }
+  return pin_value(call->exec, v, holder, out);
+}
+
+GLTANG_Result gltang_call_resolve(GLTANG_NativeCall * call, GRCORE_HandleToken token, GLTANG_Handle * out) {
+  GLTANG_Value v = 0;
+  if (!call || !out || !resolve_value(call->exec, token, &v)) {
+    return GLTANG_ERR_INVALID;
+  }
+  GLTANG_Handle h;
+  const GLTANG_Result r = push_handle(call, v, &h);
+  if (r == GLTANG_OK) {
+    *out = h;
+  }
+  return r;
+}
+
+GLTANG_Result gltang_execution_pin_persistent(GLTANG_Execution * execution, GLTANG_Persistent persistent, GRCORE_HandleHolder holder,
+                                              GRCORE_HandleToken * out) {
+  if (!execution || execution->destroyed || !out || !persistent_ok(execution, persistent)) {
+    return GLTANG_ERR_INVALID;
+  }
+  return pin_value(execution, execution->handles->persistent[persistent.index], holder, out);
+}
+
+GLTANG_Result gltang_execution_resolve_persistent(GLTANG_Execution * execution, GRCORE_HandleToken token, GLTANG_Persistent * out) {
+  GLTANG_Value v = 0;
+  if (!execution || execution->destroyed || !out || !resolve_value(execution, token, &v)) {
+    return GLTANG_ERR_INVALID;
+  }
+  return persistent_take(execution, v, out);
 }
 
 void gltang_vm_handles_enumerate(GLTANG_Execution * exec, const GRCORE_RootVisitor * visitor) {
