@@ -7,9 +7,10 @@
  *
  * What is compared is everything a host can read of a finished run: the output
  * (raw and rendered), the result as a kind and a canonical text, the error list
- * with its chains and counts, and the fuel the whole run cost (the fuel used
- * before the pause plus the fuel the destination used must be what an
- * uninterrupted run used, or a tier or a restore charged differently).
+ * with its chains and counts, and the fuel the whole run cost (runtime-core
+ * carries the fuel used into the destination, so a restored run starts where
+ * the source paused and must end where an uninterrupted run did, or a tier or
+ * a restore charged differently).
  *
  * The corpus sweep pauses every executable program of the execution corpus at
  * several fuel points. The rest of this file is the matrix of the story: other
@@ -27,6 +28,7 @@
 
 #include <ghoti.io/runtime-core/b/snapshot.h>
 #include <ghoti.io/runtime-heap/image.h>
+#include <internal/gltang_build_id.h>
 
 #include <algorithm>
 #include <atomic>
@@ -141,7 +143,8 @@ struct Finished {
   GLTANG_Result restored = GLTANG_ERR_INTERNAL;
   bool finished = false;
   Observed seen;
-  uint64_t fuel = 0;
+  uint64_t fuel_restored = 0; ///< The destination's fuel used just after the restore.
+  uint64_t fuel = 0;          ///< Its fuel used once finished.
   GLTANG_ExecutionState state = GLTANG_EXECUTION_NEW;
 };
 
@@ -161,6 +164,7 @@ Finished restore_and_finish(Compiled & c, const GLTANG_Snapshot * snap, Config c
   if (f.restored != GLTANG_OK) {
     return f;
   }
+  f.fuel_restored = grcore_context_fuel_used(dst.context);
   f.finished = paused ? dst.resume() : dst.execute();
   f.seen = observe(dst, light);
   f.fuel = grcore_context_fuel_used(dst.context);
@@ -168,7 +172,8 @@ Finished restore_and_finish(Compiled & c, const GLTANG_Snapshot * snap, Config c
 }
 
 /// Everything the story asks of one restore: finishes as the uninterrupted run
-/// did, and the fuel adds up.
+/// did, and the fuel counts on: the destination starts at the source's fuel
+/// used and ends at the uninterrupted run's.
 ::testing::AssertionResult same_as(const Reference & ref, const Finished & f, uint64_t fuel_before) {
   if (f.restored != GLTANG_OK) {
     return ::testing::AssertionFailure() << "the restore failed: " << gltang_result_string(f.restored);
@@ -179,8 +184,11 @@ Finished restore_and_finish(Compiled & c, const GLTANG_Snapshot * snap, Config c
   if (!(f.seen == ref.seen)) {
     return ::testing::AssertionFailure() << "restored: " << f.seen.str() << "\nreference: " << ref.seen.str();
   }
-  if (fuel_before + f.fuel != ref.fuel) {
-    return ::testing::AssertionFailure() << "fuel " << fuel_before << " + " << f.fuel << " != " << ref.fuel;
+  if (f.fuel_restored != fuel_before) {
+    return ::testing::AssertionFailure() << "fuel used after the restore " << f.fuel_restored << " != the source's " << fuel_before;
+  }
+  if (f.fuel != ref.fuel) {
+    return ::testing::AssertionFailure() << "fuel " << fuel_before << " counted on to " << f.fuel << " != " << ref.fuel;
   }
   return ::testing::AssertionSuccess();
 }
@@ -864,7 +872,7 @@ void take_at_a_poll(GRCORE_Context *, void * value, GRCORE_PollCall *) {
   ++t->calls;
 }
 
-const GRCORE_Key kTakeAtPoll = GRCORE_KEY_INIT("take at poll", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_OBSERVE, nullptr, take_at_a_poll, nullptr, nullptr, nullptr);
+const GRCORE_Key kTakeAtPoll = GRCORE_KEY_INIT("take at poll", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_OBSERVE, nullptr, take_at_a_poll, nullptr, nullptr, nullptr, nullptr);
 
 }  // namespace
 
@@ -1008,7 +1016,7 @@ const GRCORE_EngineDescriptor kDummyEngine = GRCORE_ENGINE_DESCRIPTOR_INIT("dumm
 GRCORE_Result extra_snapshot(GRCORE_Context *, void *, GRCORE_SnapshotWriter *) { return GRCORE_OK; }
 GRCORE_Result extra_restore(GRCORE_Context *, void *, GRCORE_SnapshotReader *, void *, GRCORE_RestoreMode) { return GRCORE_OK; }
 GRCORE_Result extra_settle(GRCORE_Context *, void *, void *, GRCORE_SettleMode) { return GRCORE_OK; }
-const GRCORE_Key kExtraHooked = GRCORE_KEY_INIT("an extra hooked key", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE, nullptr, nullptr, extra_snapshot, extra_restore, extra_settle);
+const GRCORE_Key kExtraHooked = GRCORE_KEY_INIT("an extra hooked key", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE, nullptr, nullptr, extra_snapshot, extra_restore, extra_settle, "test 1");
 
 /// A destination built by hand, for the mismatches the harness cannot make:
 /// something registered before the execution, or a heap whose own codec is not
@@ -1129,6 +1137,127 @@ TEST(SnapshotMismatch, ADifferentSetOfKeysWithHooksIsRefusedBeforeAnyChange) {
   EXPECT_EQ(gltang_snapshot_restore(dst.execution, snap.s), GLTANG_ERR_INVALID);
   EXPECT_EQ(dst.objects(), before);
   EXPECT_EQ(gltang_execution_state(dst.execution), GLTANG_EXECUTION_NEW);
+}
+
+// ---------------------------------------------------------------------------
+// The build that wrote a blob, and where in the container the blob lies
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// A hooked key that writes `*value` zero bytes (0 to 7) and reads them back.
+/// Registered ahead of the execution, its blob moves the execution's blob along
+/// the container, one byte per byte of padding.
+GRCORE_Result pad_snapshot(GRCORE_Context *, void * value, GRCORE_SnapshotWriter * w) {
+  static const unsigned char zeros[8] = {0};
+  return grcore_snapshot_writer_write(w, zeros, static_cast<size_t>(*static_cast<int *>(value)));
+}
+GRCORE_Result pad_restore(GRCORE_Context *, void * value, GRCORE_SnapshotReader * r, void *, GRCORE_RestoreMode) {
+  unsigned char bytes[8];
+  return grcore_snapshot_reader_read(r, bytes, static_cast<size_t>(*static_cast<int *>(value)));
+}
+const GRCORE_Key kPad = GRCORE_KEY_INIT("a padding key", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE, nullptr, nullptr, pad_snapshot, pad_restore, extra_settle, "test pad 1");
+
+/// What a finished destination printed, rendered.
+std::string rendered_output(GLTANG_Execution * execution) {
+  char * rendered = nullptr;
+  EXPECT_EQ(gltang_execution_output_render(execution, &rendered, nullptr), GLTANG_OK);
+  std::string out = rendered ? rendered : "";
+  gltang_buffer_free(rendered);
+  return out;
+}
+
+}  // namespace
+
+TEST(SnapshotIdentity, AnExecutionBlobAnotherBuildWroteIsRefusedAsUnsupportedBeforeAnyChange) {
+  auto c = compile(kBuilder);
+  Reference ref = run_reference(*c, Config());
+  Snap snap = paused_snapshot(*c, ref.fuel / 2, nullptr);
+  size_t size = 0;
+  const unsigned char * bytes = static_cast<const unsigned char *>(grcore_snapshot_bytes(snap.s, &size));
+  ASSERT_NE(bytes, nullptr);
+  const std::string identity = GLTANG_BUILD_ID;
+  ASSERT_EQ(identity.size(), 64u);
+  std::vector<unsigned char> copy(bytes, bytes + size);
+  auto at = std::search(copy.begin(), copy.end(), identity.begin(), identity.end());
+  ASSERT_NE(at, copy.end()) << "the execution's blob is stamped with this build's identity";
+  ASSERT_EQ(std::search(at + 1, copy.end(), identity.begin(), identity.end()), copy.end()) << "once";
+
+  // The control: the same bytes, read back, restore and finish as the reference.
+  {
+    GRCORE_Snapshot * same = nullptr;
+    ASSERT_EQ(grcore_snapshot_from_bytes(copy.data(), copy.size(), nullptr, &same, nullptr), GRCORE_OK);
+    Finished f = restore_and_finish(*c, same);
+    grcore_snapshot_release(same);
+    EXPECT_EQ(f.restored, GLTANG_OK);
+    EXPECT_TRUE(f.finished);
+    EXPECT_EQ(f.seen, ref.seen) << f.seen.str() << "\nagainst\n" << ref.seen.str();
+  }
+
+  // Another build of this library: one character of the identity changed, the
+  // container still well formed.
+  *at = *at == 'a' ? 'b' : 'a';
+  GRCORE_Snapshot * other = nullptr;
+  ASSERT_EQ(grcore_snapshot_from_bytes(copy.data(), copy.size(), nullptr, &other, nullptr), GRCORE_OK);
+  {
+    Manual dst(*c, true);
+    uint64_t before = dst.objects();
+    EXPECT_EQ(gltang_snapshot_restore(dst.execution, other), GLTANG_ERR_UNSUPPORTED);
+    GRCORE_SnapshotFailure failure;
+    ASSERT_EQ(grcore_context_snapshot_failure(dst.context, &failure), GRCORE_OK);
+    EXPECT_EQ(failure.result, GRCORE_ERR_UNSUPPORTED);
+    ASSERT_NE(failure.key, nullptr);
+    EXPECT_STREQ(failure.key, "lang-tang execution") << "the refusal names the execution, not the heap";
+    EXPECT_EQ(gltang_execution_state(dst.execution), GLTANG_EXECUTION_NEW);
+    EXPECT_EQ(dst.objects(), before) << "nothing was made";
+    // Nothing changed: the destination runs its own program from the start.
+    GRCORE_Outcome outcome;
+    ASSERT_EQ(grcore_run(dst.context, gltang_execution_entry, dst.execution, &outcome), GRCORE_OK);
+    EXPECT_EQ(outcome, GRCORE_OUTCOME_FINISHED);
+    EXPECT_EQ(rendered_output(dst.execution), ref.seen.rendered);
+  }
+  grcore_snapshot_release(other);
+}
+
+TEST(SnapshotIdentity, TheExecutionsBlobIsRestoredAtEveryAlignment) {
+  // runtime-core lends a blob from inside its container, at whatever offset
+  // the blobs ahead of it leave. A padding key of 0 to 7 bytes, registered
+  // ahead of the execution, puts the execution's blob at every offset modulo
+  // eight; each is measured, not assumed, and each restores and finishes as
+  // the run that was never interrupted.
+  auto c = compile(kBuilder);
+  Reference ref = run_reference(*c, Config());
+  std::set<uintptr_t> residues;
+  for (int pad = 0; pad < 8; pad++) {
+    SCOPED_TRACE("padding " + std::to_string(pad));
+    auto register_pad = [pad](Manual & m) {
+      m.token = pad;
+      ASSERT_EQ(grcore_context_register(m.context, &kPad, &m.token), GRCORE_OK);
+    };
+    Snap snap;
+    {
+      Manual src(*c, true, register_pad);
+      grcore_context_set_fuel(src.context, ref.fuel / 2);
+      GRCORE_Outcome outcome;
+      ASSERT_EQ(grcore_run(src.context, gltang_execution_entry, src.execution, &outcome), GRCORE_OK);
+      ASSERT_EQ(outcome, GRCORE_OUTCOME_PAUSED);
+      ASSERT_EQ(gltang_snapshot_take(src.execution, &snap.s), GLTANG_OK);
+    }
+    const void * data = nullptr;
+    size_t length = 0;
+    ASSERT_EQ(grcore_snapshot_blob(snap.s, "lang-tang execution", &data, &length), GRCORE_OK);
+    ASSERT_GT(length, 0u);
+    residues.insert(reinterpret_cast<uintptr_t>(data) % 8);
+    Manual dst(*c, true, register_pad);
+    ASSERT_EQ(gltang_snapshot_restore(dst.execution, snap.s), GLTANG_OK);
+    ASSERT_EQ(gltang_execution_state(dst.execution), GLTANG_EXECUTION_PAUSED);
+    grcore_context_set_fuel(dst.context, GRCORE_UNLIMITED);
+    GRCORE_Outcome outcome;
+    ASSERT_EQ(grcore_resume(dst.context, &outcome), GRCORE_OK);
+    EXPECT_EQ(outcome, GRCORE_OUTCOME_FINISHED);
+    EXPECT_EQ(rendered_output(dst.execution), ref.seen.rendered);
+  }
+  EXPECT_EQ(residues.size(), 8u) << "the execution's blob was not put at every offset modulo eight";
 }
 
 TEST(SnapshotMismatch, TheHeapsOwnCodecIsNoPartOfASnapshot) {
@@ -1317,7 +1446,10 @@ TEST(SnapshotFailure, ADepthBudgetSmallerThanTheStackIsALimitAndTheDestinationIs
   EXPECT_TRUE(same_as(ref, roomy, src.fuel_at_pause));
 }
 
-TEST(SnapshotFailure, TheDestinationsFuelIsItsOwnNotTheSnapshots) {
+TEST(SnapshotFailure, TheFuelUsedCountsOnAndTheLimitIsTheDestinations) {
+  // runtime-core carries the source's fuel used into the destination (a
+  // deterministic run counts as if it had not stopped); the limit is the
+  // destination's own, as for a fresh run, and is measured against that count.
   auto c = compile(kBuilder);
   Reference ref = run_reference(*c, Config());
   Source src(*c, ref.fuel / 4, Config());
@@ -1325,13 +1457,14 @@ TEST(SnapshotFailure, TheDestinationsFuelIsItsOwnNotTheSnapshots) {
   Snap snap;
   ASSERT_EQ(gltang_snapshot_take(src.ctx->execution, &snap.s), GLTANG_OK);
   Config small;
-  small.fuel = 100;
+  small.fuel = src.fuel_at_pause + 100;
   Context dst(c->program, small);
   ASSERT_EQ(gltang_snapshot_restore(dst.execution, snap.s), GLTANG_OK);
-  EXPECT_EQ(grcore_context_fuel_used(dst.context), 0u) << "fuel used starts at zero";
+  EXPECT_EQ(grcore_context_fuel_used(dst.context), src.fuel_at_pause) << "fuel used goes on from the source's";
   EXPECT_FALSE(dst.resume());
-  EXPECT_TRUE(dst.paused()) << "the destination's 100 units ran out";
-  EXPECT_LE(grcore_context_fuel_used(dst.context), 100u + 20u);
+  EXPECT_TRUE(dst.paused()) << "the destination's 100 more units ran out";
+  EXPECT_GT(grcore_context_fuel_used(dst.context), src.fuel_at_pause) << "past the source's own limit: the limit is not the snapshot's";
+  EXPECT_LE(grcore_context_fuel_used(dst.context), src.fuel_at_pause + 100u + 20u);
   ASSERT_TRUE(dst.finished_after_raising(GRCORE_UNLIMITED / 2));
   EXPECT_EQ(observe(dst), ref.seen);
 }

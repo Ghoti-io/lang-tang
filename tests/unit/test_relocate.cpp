@@ -35,7 +35,7 @@ namespace {
 /// without a budget tuned to a program.) The handler votes for nothing.
 void idle_poll(GRCORE_Context *, void *, GRCORE_PollCall *) {}
 const GRCORE_Key kIdleKey = GRCORE_KEY_INIT("lang-tang relocation test: a request that never ends",
-    GRCORE_CARDINALITY_ONE, GRCORE_PHASE_DECIDE, nullptr, idle_poll, nullptr, nullptr, nullptr);
+    GRCORE_CARDINALITY_ONE, GRCORE_PHASE_DECIDE, nullptr, idle_poll, nullptr, nullptr, nullptr, nullptr);
 
 struct SlowPolls {
   GRCORE_Port * port = nullptr;

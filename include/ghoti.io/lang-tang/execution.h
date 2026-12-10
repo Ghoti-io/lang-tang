@@ -808,8 +808,9 @@ GLTANG_API uint64_t gltang_execution_unwound_frames(
  * restored run is correct with or without it.
  *
  * *Not captured, supplied again by the host on the destination exactly as for
- * a fresh run:* the group, the options and budgets (fuel used starts at zero in
- * the restored context, and the limits are the destination's), the page
+ * a fresh run:* the group, the options and budgets (the limits are the
+ * destination's; the fuel used is not supplied again but carried on from the
+ * source's, so a restored run counts as if it had not stopped), the page
  * provider and allocator, the port and requests, the program (the destination
  * is created for the same program: a different one is refused, by a count of
  * functions and a hash of the content), the libraries
@@ -872,8 +873,11 @@ GLTANG_API GLTANG_Result gltang_snapshot_take(
  * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for a NULL argument, an execution
  *   that is not `NEW`, a different program, engine table or set of keys, a
  *   library, native function or template that does not resolve by name,
- *   or a root layout that differs; ::GLTANG_ERR_LIMIT when the destination's
- *   memory or depth budget was too small; ::GLTANG_ERR_OOM.
+ *   or a root layout that differs; ::GLTANG_ERR_UNSUPPORTED for a snapshot
+ *   another build of this library wrote (the execution's blob carries this
+ *   build's identity, and runtime-core refuses another's before reading it) or
+ *   whose heap image this build cannot use; ::GLTANG_ERR_LIMIT when the
+ *   destination's memory or depth budget was too small; ::GLTANG_ERR_OOM.
  */
 GLTANG_API GLTANG_Result gltang_snapshot_restore(
     GLTANG_Execution * execution, const GLTANG_Snapshot * snapshot);

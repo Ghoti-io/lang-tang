@@ -75,6 +75,7 @@ static const GRCORE_Key tierup_key = GRCORE_KEY_INIT(
   .phase = GRCORE_PHASE_ACT,
   .destroy = NULL,
   .poll = tierup_poll,
+  .snapshot_identity = NULL, // no snapshot state
 );
 
 GLTANG_JitFn * gltang_jit_find_fn(GLTANG_Execution * exec, GLTANG_Jit * jit, uint64_t fword, bool create) {

@@ -270,6 +270,7 @@ static const GRCORE_Key halt_key = GRCORE_KEY_INIT(
   .phase = GRCORE_PHASE_DECIDE,
   .destroy = NULL,
   .poll = halt_poll,
+  .snapshot_identity = NULL, // no snapshot state
 );
 
 // ---------------------------------------------------------------------------

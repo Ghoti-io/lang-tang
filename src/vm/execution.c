@@ -39,6 +39,7 @@
 #include <ghoti.io/cutil/memory.h>
 #include <ghoti.io/lang-tang/language.h>
 #include "vm_internal.h"
+#include <internal/gltang_build_id.h>
 #ifdef GLTANG_WITH_JIT
 #include "../jit/jit.h"
 #endif
@@ -583,6 +584,9 @@ const GRCORE_Key gltang_execution_key = GRCORE_KEY_INIT(
   .snapshot = gltang_vm_exec_snapshot,
   .restore = gltang_vm_exec_restore,
   .settle = gltang_vm_exec_settle,
+  // This build's digest (Makefile): core refuses an execution blob another
+  // build wrote, before the restore hook reads a byte of it.
+  .snapshot_identity = GLTANG_BUILD_ID,
 );
 
 static GLTANG_Result map_core_result(GRCORE_Result r) {

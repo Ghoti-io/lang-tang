@@ -1,0 +1,16 @@
+# 420 the execution's restore assumes its blob is 8-aligned
+# defect: the restore refuses output bytes that are not 8-aligned, as a reader that casts the blob's pointer to a wider type would need; runtime-core lends a blob at any offset of its container
+# caught by: the every-alignment restore test (testSnapshot)
+#
+--- a/src/vm/snapshot.c
++++ b/src/vm/snapshot.c
+@@ -710,6 +710,9 @@
+     p->segment_count = (size_t)out_head[2];
+     const void * bytes;
+     res = grcore_snapshot_reader_view(r, p->out_length, &bytes);
++    if (res == GRCORE_OK && ((uintptr_t)bytes & 7u) != 0) { /* planted: the blob read as if 8-aligned */
++      res = GRCORE_ERR_CORRUPT;
++    }
+     p->out_bytes = bytes;
+   }
+   if (res == GRCORE_OK && p->segment_count) {

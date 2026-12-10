@@ -1051,6 +1051,9 @@ static GLTANG_Result from_core(GRCORE_Result r) {
     case GRCORE_OK: return GLTANG_OK;
     case GRCORE_ERR_LIMIT: return GLTANG_ERR_LIMIT;
     case GRCORE_ERR_OOM: return GLTANG_ERR_OOM;
+    // A well-formed image this build cannot use: another build of a key's
+    // writer (its snapshot identity), or a heap image of another layout.
+    case GRCORE_ERR_UNSUPPORTED: return GLTANG_ERR_UNSUPPORTED;
     default: return GLTANG_ERR_INVALID;
   }
 }

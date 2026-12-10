@@ -1,0 +1,15 @@
+# 419 the execution key's snapshot identity is not the build's
+# defect: the key carries one fixed identity for every build, so a blob another build of lang-tang wrote is restored and its restore hook reads a layout it may not share
+# caught by: the other-build test (testSnapshot)
+#
+--- a/src/vm/execution.c
++++ b/src/vm/execution.c
+@@ -586,7 +586,7 @@
+   .settle = gltang_vm_exec_settle,
+   // This build's digest (Makefile): core refuses an execution blob another
+   // build wrote, before the restore hook reads a byte of it.
+-  .snapshot_identity = GLTANG_BUILD_ID,
++  .snapshot_identity = "lang-tang execution", /* planted: one identity for every build */
+ );
+ 
+ static GLTANG_Result map_core_result(GRCORE_Result r) {
