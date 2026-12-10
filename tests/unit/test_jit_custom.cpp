@@ -41,7 +41,11 @@
 // A call adds its arguments to its value; a call with one function argument maps the function over the
 // integers below its value, one guest call per element (`map(fn)` over a host collection). Iteration
 // counts down: an iterator is a new num whose steps yield its value, then one less, to 1.
+//
+// Built with the JIT off, the corpus runs on the interpreter alone: the same answers at both thresholds,
+// no error it does not expect, and nothing compiled or made from compiled code.
 
+#define GLTANG_HARNESS_RUN  // run() in the JIT=no arm too: the differential then compares the interpreter with itself
 #include "jit_harness.h"
 #include "test_helpers.h"
 
@@ -51,8 +55,6 @@
 #include <cstring>
 #include <string>
 #include <vector>
-
-#ifdef GLTANG_WITH_JIT
 
 using jt::Outcome;
 using jt::Scenario;
@@ -551,6 +553,7 @@ const Program kCorpus[] = {
                                             "i += 1; } for (x : a) { s = s + x; } return s; } [f(t.num(3, 8, h), 3)];", false, true},
 };
 
+#ifdef GLTANG_WITH_JIT
 void expect_corpus(Num & n, const Program & p) {
   SCOPED_TRACE(p.name);
   Scenario sc = scenario(n, p.body);
@@ -576,8 +579,11 @@ void expect_corpus(Num & n, const Program & p) {
     EXPECT_EQ(jit.stats.request_leaves, 0u);
   }
 }
+#endif  // GLTANG_WITH_JIT
 
 }  // namespace
+
+#ifdef GLTANG_WITH_JIT
 
 TEST(JitCustom, EveryOperationOnAnInstanceIsMadeFromCompiledCodeWithTheInterpretersAnswersAndNoExit) {
   GLTANG_REQUIRE_JIT_BACKEND();
@@ -914,7 +920,24 @@ TEST(JitCustom, AnOperandThatIsNoInstanceKeepsItsExit) {
   EXPECT_EQ(jit.stats.helper_float_boxes, 0u);
 }
 
-#endif
+#else  // GLTANG_WITH_JIT
+
+TEST(NoJitCustom, EveryProgramRunsOnTheInterpreterAloneWithTheSameAnswersAndNothingCompiled) {
+  Num n;
+  for (const Program & p : kCorpus) {
+    SCOPED_TRACE(p.name);
+    Scenario sc = scenario(n, p.body);
+    Outcome plain, again;
+    jt::expect_same(sc, &plain, &again);
+    if (!p.errors) {
+      EXPECT_EQ(plain.result.find("rror"), std::string::npos) << plain.result;
+    }
+    EXPECT_FALSE(plain.raw.empty() && plain.result.empty()) << "the program ran to an answer";
+    EXPECT_EQ(again.stats.functions_compiled + again.stats.custom_calls + again.stats.request_leaves + again.stats.float_result_leaves + again.stats.deopts, 0u);
+  }
+}
+
+#endif  // GLTANG_WITH_JIT
 
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
