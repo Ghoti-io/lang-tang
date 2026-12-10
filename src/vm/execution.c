@@ -142,7 +142,10 @@ GLTANG_Result gltang_execution_native_polls(const GLTANG_Execution * execution, 
 }
 
 GLTANG_Status gltang_vm_alloc(GLTANG_Execution * exec, const GRHEAP_Type * type, size_t bytes, void ** out) {
-  GRHEAP_Result r = grheap_alloc_sized(exec->heap, type, bytes, out);
+  return gltang_vm_alloc_status(exec, grheap_alloc_sized(exec->heap, type, bytes, out));
+}
+
+GLTANG_Status gltang_vm_alloc_status(GLTANG_Execution * exec, GRHEAP_Result r) {
   if (r == GRHEAP_OK) {
     return GLTANG_ST_OK;
   }
@@ -555,6 +558,19 @@ static void key_destroy(GRCORE_Context * context, void * value) {
   (void)context;
   GLTANG_Execution * exec = value;
   release_parts(exec);
+  // Last: the registries whose types the heap has registered (custom.c). The heap reads a registered type while it
+  // lives (an image, a torture trace, another engine's registration in this context looking up a name), so these
+  // are kept past an early gltang_execution_destroy and let go here, as late as a key destructor runs. A key
+  // registered between the heap's and this one is destroyed after it, and the heap after that: runtime-core's
+  // registry pins, released after every key destructor, are what closes that window once the registry is
+  // built on them.
+  if (exec->heap_registries) {
+    for (size_t i = 0; i < exec->heap_registries->count; ++i) {
+      gltang_type_registry_release(exec->heap_registries->items[i]);
+    }
+    gcu_allocator_free(exec->allocator, exec->heap_registries);
+    exec->heap_registries = NULL;
+  }
   gcu_allocator_free(exec->allocator, exec);
 }
 

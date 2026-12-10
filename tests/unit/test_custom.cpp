@@ -280,55 +280,55 @@ GLTANG_OpStatus echo_add(GLTANG_NativeCall * call, void * user, GLTANG_Handle se
 Types::Types(bool thread_safe) {
   EXPECT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "money";
-  d.version = 1;
-  d.slot_count = 1;
-  d.byte_count = sizeof(int64_t);
-  d.thread_safe = thread_safe;
-  d.user = this;
-  d.add = money_add;
-  d.subtract = money_sub;
-  d.multiply = money_mul;
-  d.divide = money_div;
-  d.modulo = money_mod;
-  d.negate = money_neg;
-  d.less = money_lt;
-  d.less_equal = money_le;
-  d.greater = money_gt;
-  d.greater_equal = money_ge;
-  d.equal = money_eq;
-  d.attribute_get = money_get;
-  d.attribute_set = money_set;
-  d.index_get = money_index;
-  d.index_set = money_set_index;
-  d.slice = money_slice;
+  d.header.name = "money";
+  d.header.version = 1;
+  d.header.slot_count = 1;
+  d.header.byte_count = sizeof(int64_t);
+  d.header.flags = thread_safe ? GRCORE_HOST_TYPE_THREAD_SAFE : 0u;
+  d.header.user = this;
+  d.table.add = money_add;
+  d.table.subtract = money_sub;
+  d.table.multiply = money_mul;
+  d.table.divide = money_div;
+  d.table.modulo = money_mod;
+  d.table.negate = money_neg;
+  d.table.less = money_lt;
+  d.table.less_equal = money_le;
+  d.table.greater = money_gt;
+  d.table.greater_equal = money_ge;
+  d.table.equal = money_eq;
+  d.table.attribute_get = money_get;
+  d.table.attribute_set = money_set;
+  d.table.index_get = money_index;
+  d.table.index_set = money_set_index;
+  d.table.slice = money_slice;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &money), GLTANG_OK);
 
   GLTANG_TypeDescriptor p = GLTANG_TYPE_DESCRIPTOR_INIT;
-  p.name = "plain";
-  p.slot_count = 2;
-  p.thread_safe = thread_safe;
+  p.header.name = "plain";
+  p.header.slot_count = 2;
+  p.header.flags = thread_safe ? GRCORE_HOST_TYPE_THREAD_SAFE : 0u;
   EXPECT_EQ(gltang_type_registry_add(registry, &p, &plain), GLTANG_OK);
 
   GLTANG_TypeDescriptor s = GLTANG_TYPE_DESCRIPTOR_INIT;
-  s.name = "shy";
-  s.thread_safe = thread_safe;
-  s.user = this;
-  s.add = s.subtract = s.multiply = s.divide = s.modulo = shy_binary;
-  s.negate = shy_unary;
-  s.less = s.less_equal = s.greater = s.greater_equal = s.equal = s.not_equal = shy_compare;
-  s.attribute_get = shy_get;
-  s.attribute_set = shy_set;
-  s.index_get = shy_get;
-  s.index_set = shy_set;
-  s.slice = shy_slice;
+  s.header.name = "shy";
+  s.header.flags = thread_safe ? GRCORE_HOST_TYPE_THREAD_SAFE : 0u;
+  s.header.user = this;
+  s.table.add = s.table.subtract = s.table.multiply = s.table.divide = s.table.modulo = shy_binary;
+  s.table.negate = shy_unary;
+  s.table.less = s.table.less_equal = s.table.greater = s.table.greater_equal = s.table.equal = s.table.not_equal = shy_compare;
+  s.table.attribute_get = shy_get;
+  s.table.attribute_set = shy_set;
+  s.table.index_get = shy_get;
+  s.table.index_set = shy_set;
+  s.table.slice = shy_slice;
   EXPECT_EQ(gltang_type_registry_add(registry, &s, &shy), GLTANG_OK);
 
   GLTANG_TypeDescriptor e = GLTANG_TYPE_DESCRIPTOR_INIT;
-  e.name = "echo";
-  e.thread_safe = thread_safe;
-  e.user = this;
-  e.add = echo_add;
+  e.header.name = "echo";
+  e.header.flags = thread_safe ? GRCORE_HOST_TYPE_THREAD_SAFE : 0u;
+  e.header.user = this;
+  e.table.add = echo_add;
   EXPECT_EQ(gltang_type_registry_add(registry, &e, &echo), GLTANG_OK);
 }
 
@@ -510,12 +510,12 @@ TEST(TypeRegistry, AddCopiesTheDescriptorSoTheHostsStructNeedNotLive) {
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   char name[] = "money";
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = name;
-  d.version = 3;
-  d.slot_count = 2;
-  d.byte_count = 16;
+  d.header.name = name;
+  d.header.version = 3;
+  d.header.slot_count = 2;
+  d.header.byte_count = 16;
   int user = 0;
-  d.user = &user;
+  d.header.user = &user;
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &type), GLTANG_OK);
   std::memset(name, 'x', sizeof name - 1);
@@ -537,28 +537,33 @@ TEST(TypeRegistry, RefusesADescriptorItCannotHold) {
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   auto add = [&](const std::function<void(GLTANG_TypeDescriptor &)> & change) {
     GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "ok";
+    d.header.name = "ok";
     change(d);
     return gltang_type_registry_add(r, &d, nullptr);
   };
   EXPECT_EQ(gltang_type_registry_add(nullptr, nullptr, nullptr), GLTANG_ERR_INVALID);
   EXPECT_EQ(gltang_type_registry_add(r, nullptr, nullptr), GLTANG_ERR_INVALID);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.size = GLTANG_TYPE_DESCRIPTOR_MIN_SIZE - 1; }), GLTANG_ERR_INVALID);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.size = 0; }), GLTANG_ERR_INVALID);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = nullptr; }), GLTANG_ERR_INVALID);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = ""; }), GLTANG_ERR_INVALID);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = "9lives"; }), GLTANG_ERR_INVALID);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = "a.b"; }), GLTANG_ERR_INVALID);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = "a b"; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.size = GRCORE_HOST_TYPE_MIN_SIZE - 1; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.size = 0; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.table.size = GLTANG_TYPE_TABLE_MIN_SIZE - 1; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.table.size = 0; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.flags = 0x80u; }), GLTANG_ERR_INVALID) << "a flag runtime-core does not know";
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = "fin0"; d.header.finalizer = [](const GRCORE_HostType *, void *, size_t) {}; }), GLTANG_ERR_INVALID)
+      << "a finalizer with no raw bytes to release";
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = nullptr; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = ""; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = "9lives"; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = "a.b"; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = "a b"; }), GLTANG_ERR_INVALID);
   static const std::string long64(64, 'n');
   static const std::string long65(65, 'n');
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = long64.c_str(); }), GLTANG_OK) << "64 characters is the most";
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = long65.c_str(); }), GLTANG_ERR_INVALID);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = "slots"; d.slot_count = GLTANG_TYPE_SLOTS_MAX; }), GLTANG_OK);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = "slots2"; d.slot_count = GLTANG_TYPE_SLOTS_MAX + 1u; }), GLTANG_ERR_INVALID);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = "bytes"; d.byte_count = GLTANG_TYPE_BYTES_MAX; }), GLTANG_OK);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = "bytes2"; d.byte_count = GLTANG_TYPE_BYTES_MAX + 1u; }), GLTANG_ERR_INVALID);
-  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.name = "_under_9"; }), GLTANG_OK);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = long64.c_str(); }), GLTANG_OK) << "64 characters is the most";
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = long65.c_str(); }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = "slots"; d.header.slot_count = GLTANG_TYPE_SLOTS_MAX; }), GLTANG_OK);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = "slots2"; d.header.slot_count = GLTANG_TYPE_SLOTS_MAX + 1u; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = "bytes"; d.header.byte_count = GLTANG_TYPE_BYTES_MAX; }), GLTANG_OK);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = "bytes2"; d.header.byte_count = GLTANG_TYPE_BYTES_MAX + 1u; }), GLTANG_ERR_INVALID);
+  EXPECT_EQ(add([](GLTANG_TypeDescriptor & d) { d.header.name = "_under_9"; }), GLTANG_OK);
   gltang_type_registry_release(r);
 }
 
@@ -566,11 +571,11 @@ TEST(TypeRegistry, RefusesADuplicateNameAndVersionButNotAnotherVersion) {
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "money";
-  d.version = 1;
+  d.header.name = "money";
+  d.header.version = 1;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_OK);
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_ERR_INVALID);
-  d.version = 2;
+  d.header.version = 2;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_OK);
   EXPECT_EQ(gltang_type_registry_count(r), 2u);
   gltang_type_registry_release(r);
@@ -584,8 +589,9 @@ TEST(TypeRegistry, AReadsOnlyThePrefixItsSizeCoversAndALargerSizeIsAccepted) {
     void * added_later;
   } later;
   std::memset(&later, 0, sizeof later);
-  later.d.size = sizeof later;
-  later.d.name = "later";
+  later.d.header = GRCORE_HOST_TYPE_INIT("later", 0u);
+  // The table is the descriptor's last member, so a table compiled against a later header runs into `added_later`.
+  later.d.table.size = sizeof later - offsetof(Later, d) - offsetof(GLTANG_TypeDescriptor, table);
   later.added_later = &later;
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
@@ -593,6 +599,42 @@ TEST(TypeRegistry, AReadsOnlyThePrefixItsSizeCoversAndALargerSizeIsAccepted) {
   EXPECT_EQ(gltang_type_registry_add(r, &later.d, &type), GLTANG_OK);
   EXPECT_STREQ(gltang_type_name(type), "later");
   gltang_type_registry_release(r);
+}
+
+TEST(TypeRegistry, TheNextGenerationKeepsTheIdAndItsTypesAreNewTypes) {
+  GLTANG_TypeRegistry * first = nullptr;
+  ASSERT_EQ(gltang_type_registry_create(&first), GLTANG_OK);
+  EXPECT_EQ(gltang_type_registry_generation(first), 1u);
+  EXPECT_EQ(gltang_type_registry_generation(nullptr), 0u);
+  GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
+  d.header.name = "money";
+  d.header.version = 1;
+  const GLTANG_Type * old_type = nullptr;
+  ASSERT_EQ(gltang_type_registry_add(first, &d, &old_type), GLTANG_OK);
+  Compiled compiled("1;");
+  Context context(compiled.program);
+  ASSERT_TRUE(context.ok());
+  ASSERT_EQ(gltang_execution_attach_types(context.execution, first), GLTANG_OK);   // sealed now
+
+  GLTANG_TypeRegistry * second = nullptr;
+  EXPECT_EQ(gltang_type_registry_next_generation(nullptr, &second), GLTANG_ERR_INVALID);
+  EXPECT_EQ(gltang_type_registry_next_generation(first, nullptr), GLTANG_ERR_INVALID);
+  ASSERT_EQ(gltang_type_registry_next_generation(first, &second), GLTANG_OK);
+  EXPECT_EQ(gltang_type_registry_id(second), gltang_type_registry_id(first));
+  EXPECT_EQ(gltang_type_registry_generation(second), 2u);
+  EXPECT_EQ(gltang_type_registry_count(second), 0u) << "empty";
+  const GLTANG_Type * new_type = nullptr;
+  ASSERT_EQ(gltang_type_registry_add(second, &d, &new_type), GLTANG_OK) << "unsealed";
+  EXPECT_EQ(gltang_type_table_hash(new_type), gltang_type_table_hash(old_type)) << "the same declaration";
+  EXPECT_FALSE(gltang_type_same(new_type, old_type)) << "a type of another generation is another type";
+  EXPECT_TRUE(gltang_type_same(old_type, old_type));
+  GLTANG_TypeRegistry * third = nullptr;
+  ASSERT_EQ(gltang_type_registry_next_generation(second, &third), GLTANG_OK);
+  EXPECT_EQ(gltang_type_registry_generation(third), 3u);
+  EXPECT_EQ(gltang_type_registry_id(third), gltang_type_registry_id(first));
+  gltang_type_registry_release(third);
+  gltang_type_registry_release(second);
+  gltang_type_registry_release(first);
 }
 
 TEST(TypeRegistry, IdsAreUniqueAndNeverReused) {
@@ -614,14 +656,14 @@ TEST(TypeRegistry, IdentityIsTheWholeTupleAndNeverTheName) {
   ASSERT_EQ(gltang_type_registry_create(&a), GLTANG_OK);
   ASSERT_EQ(gltang_type_registry_create(&b), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "money";
-  d.version = 1;
+  d.header.name = "money";
+  d.header.version = 1;
   const GLTANG_Type * in_a = nullptr;
   const GLTANG_Type * in_b = nullptr;
   const GLTANG_Type * v2 = nullptr;
   ASSERT_EQ(gltang_type_registry_add(a, &d, &in_a), GLTANG_OK);
   ASSERT_EQ(gltang_type_registry_add(b, &d, &in_b), GLTANG_OK);
-  d.version = 2;
+  d.header.version = 2;
   ASSERT_EQ(gltang_type_registry_add(a, &d, &v2), GLTANG_OK);
   EXPECT_TRUE(gltang_type_same(in_a, in_a));
   EXPECT_FALSE(gltang_type_same(in_a, in_b)) << "two registries holding money version 1 hold two types";
@@ -640,45 +682,45 @@ TEST(TypeRegistry, TheTableHashCoversTheOperationsAndNeverAnAddress) {
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   int u1 = 0, u2 = 0;
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "one";
-  d.user = &u1;
-  d.add = money_add;
+  d.header.name = "one";
+  d.header.user = &u1;
+  d.table.add = money_add;
   const GLTANG_Type * one = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &one), GLTANG_OK);
   GLTANG_TypeRegistry * r2 = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r2), GLTANG_OK);
   // Another user pointer and another function at the same entry: the same hash.
-  d.user = &u2;
-  d.add = echo_add;
+  d.header.user = &u2;
+  d.table.add = echo_add;
   const GLTANG_Type * same = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r2, &d, &same), GLTANG_OK);
   EXPECT_EQ(gltang_type_table_hash(one), gltang_type_table_hash(same));
   // One more operation, or a slot, or thread_safe: another hash.
-  d.name = "two";
+  d.header.name = "two";
   const GLTANG_Type * base = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r2, &d, &base), GLTANG_OK);
-  d.name = "two";
-  d.version = 9;
-  d.negate = money_neg;
+  d.header.name = "two";
+  d.header.version = 9;
+  d.table.negate = money_neg;
   const GLTANG_Type * more = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r2, &d, &more), GLTANG_OK);
   EXPECT_NE(gltang_type_table_hash(base), gltang_type_table_hash(one)) << "the name is in the hash";
   GLTANG_TypeDescriptor e = GLTANG_TYPE_DESCRIPTOR_INIT;
-  e.name = "three";
+  e.header.name = "three";
   const GLTANG_Type * bare = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r2, &e, &bare), GLTANG_OK);
-  e.name = "three";
-  e.version = 1;
-  e.thread_safe = true;
+  e.header.name = "three";
+  e.header.version = 1;
+  e.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
   const GLTANG_Type * safe = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r2, &e, &safe), GLTANG_OK);
-  e.version = 2;
-  e.thread_safe = false;
-  e.add = money_add;
+  e.header.version = 2;
+  e.header.flags &= ~GRCORE_HOST_TYPE_THREAD_SAFE;
+  e.table.add = money_add;
   const GLTANG_Type * adds = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r2, &e, &adds), GLTANG_OK);
-  e.version = 0;
-  e.add = nullptr;
+  e.header.version = 0;
+  e.table.add = nullptr;
   (void)more;
   // bare and a type of the same name and version that differs only in one
   // declared property: compared in a fresh registry each.
@@ -686,7 +728,7 @@ TEST(TypeRegistry, TheTableHashCoversTheOperationsAndNeverAnAddress) {
     GLTANG_TypeRegistry * x = nullptr;
     EXPECT_EQ(gltang_type_registry_create(&x), GLTANG_OK);
     GLTANG_TypeDescriptor f = GLTANG_TYPE_DESCRIPTOR_INIT;
-    f.name = "three";
+    f.header.name = "three";
     change(f);
     const GLTANG_Type * t = nullptr;
     EXPECT_EQ(gltang_type_registry_add(x, &f, &t), GLTANG_OK);
@@ -696,11 +738,11 @@ TEST(TypeRegistry, TheTableHashCoversTheOperationsAndNeverAnAddress) {
   };
   uint64_t h0 = gltang_type_table_hash(bare);
   EXPECT_EQ(hash_with([](GLTANG_TypeDescriptor &) {}), h0);
-  EXPECT_NE(hash_with([](GLTANG_TypeDescriptor & f) { f.thread_safe = true; }), h0);
-  EXPECT_NE(hash_with([](GLTANG_TypeDescriptor & f) { f.slot_count = 1; }), h0);
-  EXPECT_NE(hash_with([](GLTANG_TypeDescriptor & f) { f.byte_count = 1; }), h0);
-  EXPECT_NE(hash_with([](GLTANG_TypeDescriptor & f) { f.slice = money_slice; }), h0);
-  EXPECT_NE(hash_with([](GLTANG_TypeDescriptor & f) { f.equal = money_eq; }), hash_with([](GLTANG_TypeDescriptor & f) { f.not_equal = money_eq; }));
+  EXPECT_NE(hash_with([](GLTANG_TypeDescriptor & f) { f.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE; }), h0);
+  EXPECT_NE(hash_with([](GLTANG_TypeDescriptor & f) { f.header.slot_count = 1; }), h0);
+  EXPECT_NE(hash_with([](GLTANG_TypeDescriptor & f) { f.header.byte_count = 1; }), h0);
+  EXPECT_NE(hash_with([](GLTANG_TypeDescriptor & f) { f.table.slice = money_slice; }), h0);
+  EXPECT_NE(hash_with([](GLTANG_TypeDescriptor & f) { f.table.equal = money_eq; }), hash_with([](GLTANG_TypeDescriptor & f) { f.table.not_equal = money_eq; }));
   gltang_type_registry_release(r);
   gltang_type_registry_release(r2);
 }
@@ -712,7 +754,7 @@ TEST(TypeRegistry, AttachingSealsItAndASealedRegistryRefusesAdd) {
   ASSERT_TRUE(o.finished);
   EXPECT_TRUE(gltang_type_registry_sealed(types.registry));
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "late";
+  d.header.name = "late";
   EXPECT_EQ(gltang_type_registry_add(types.registry, &d, nullptr), GLTANG_ERR_INVALID);
   EXPECT_EQ(gltang_type_registry_find(types.registry, "late", 0), nullptr);
 }
@@ -751,16 +793,16 @@ TEST(TypeRegistry, AThreadUnsafeRegistryIsBoundToTheFirstContextAndAThreadSafeOn
   EXPECT_EQ(gltang_execution_attach_types(first.execution, safe.registry), GLTANG_ERR_INVALID) << "money version 1 twice, with two table hashes";
 }
 
-TEST(TypeRegistry, TwoRegistriesWhoseNameAndVersionClashWithAnotherTableHashCannotBothBeAttached) {
+TEST(TypeRegistry, TwoRegistriesThatHoldOneNameAndVersionCannotBothBeAttached) {
   auto registry_with = [](bool with_add) {
     GLTANG_TypeRegistry * r = nullptr;
     EXPECT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
     GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "money";
-    d.version = 1;
-    d.thread_safe = true;
+    d.header.name = "money";
+    d.header.version = 1;
+    d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
     if (with_add) {
-      d.add = money_add;
+      d.table.add = money_add;
     }
     EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_OK);
     return r;
@@ -773,7 +815,10 @@ TEST(TypeRegistry, TwoRegistriesWhoseNameAndVersionClashWithAnotherTableHashCann
   ASSERT_TRUE(context.ok());
   EXPECT_EQ(gltang_execution_attach_types(context.execution, a), GLTANG_OK);
   EXPECT_EQ(gltang_execution_attach_types(context.execution, other), GLTANG_ERR_INVALID);
-  EXPECT_EQ(gltang_execution_attach_types(context.execution, same), GLTANG_OK) << "the same declaration twice is two types, not a clash";
+  // The same declaration in another registry is another type of the same name and version: the heap and an image
+  // know a type by its name and version, so one execution holds one.
+  EXPECT_EQ(gltang_execution_attach_types(context.execution, same), GLTANG_ERR_INVALID) << "the same declaration twice is two types of one name";
+  EXPECT_EQ(gltang_execution_attach_types(context.execution, a), GLTANG_OK) << "attaching one already attached";
   gltang_type_registry_release(a);
   gltang_type_registry_release(same);
   gltang_type_registry_release(other);
@@ -1340,9 +1385,9 @@ TEST(Custom, AnOperationIsChargedAsANativeCallPlusTheBytesItAnswers) {
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "talker";
-  d.add = talker_add;
-  d.thread_safe = true;  // two contexts, one after the other
+  d.header.name = "talker";
+  d.table.add = talker_add;
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;  // two contexts, one after the other
   const GLTANG_Type * talker = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &talker), GLTANG_OK);
   auto fuel = [&](const char * source) {
@@ -1400,9 +1445,9 @@ TEST(Custom, AnOperationThatRunsOutOfMemoryIsTheCallsOutOfMemoryAndTheRunGoesOn)
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "hog";
-  d.user = &hog;
-  d.add = hog_add;
+  d.header.name = "hog";
+  d.header.user = &hog;
+  d.table.add = hog_add;
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &type), GLTANG_OK);
   Config config;
@@ -1424,8 +1469,8 @@ TEST(Custom, AnOperationThatPollsIsStoppedByTheBudgetAsANativeIs) {
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "poller";
-  d.add = poller_add;
+  d.header.name = "poller";
+  d.table.add = poller_add;
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &type), GLTANG_OK);
   Config config;
@@ -1478,9 +1523,9 @@ TEST(Custom, AnOperationRunsAsAHostFunctionWithOneUnitOfNativeDepth) {
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "host_check";
-  d.user = &check;
-  d.add = host_check_add;
+  d.header.name = "host_check";
+  d.header.user = &check;
+  d.table.add = host_check_add;
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &type), GLTANG_OK);
   Compiled compiled("use mk; x = mk(); r = x + 1; 7;");
@@ -1575,8 +1620,8 @@ TEST(Custom, AnEqualThatAnswersOtherThanTrueMakesNotEqualTrue) {
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "five";
-  d.equal = five_equal;
+  d.header.name = "five";
+  d.table.equal = five_equal;
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &type), GLTANG_OK);
   Compiled compiled("use mk; f = mk(); [f == f, f != f];");
@@ -1604,8 +1649,8 @@ TEST(Custom, AnErrorAnElementsEqualAnswersIsTheContainerComparisonsValue) {
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "failing";
-  d.equal = failing_equal;
+  d.header.name = "failing";
+  d.table.equal = failing_equal;
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &type), GLTANG_OK);
   // At the top level and as an element, nested or not, `==` and `!=` are the

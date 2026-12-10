@@ -378,7 +378,7 @@ static int failed_with(GLTANG_Value made) {
 /**
  * The copy of an instance of a value type (type.h, "Copy semantics"): its type's `copy` when it answers, else the
  * default copy, a new instance whose strong slots are copied as stored values are (this function's caller, one level
- * deeper), whose weak slots each get a cell of their own with the same target and flags, and whose raw bytes and
+ * deeper), whose weak slots each hold the same target (or the cleared mark) in a slot of their own, and whose raw bytes and
  * error mark are the source's. Every call below is a GC point: the source and the copy are held on the temporaries
  * and read from them after each.
  */
@@ -403,7 +403,7 @@ static GLTANG_Value copy_instance(GLTANG_Execution * exec, GLTANG_Value v, int d
     }
     return answer;
   }
-  const GLTANG_Type * type = gltang_vm_custom(gltang_vm_temp_at(exec, mark))->type;
+  const GLTANG_Type * type = gltang_custom_type(gltang_vm_custom(gltang_vm_temp_at(exec, mark)));
   GLTANG_Value copy = gltang_vm_make_custom(exec, type);
   if (!gltang_v_is_custom(copy)) {
     *fail = failed_with(copy);
@@ -415,28 +415,25 @@ static GLTANG_Value copy_instance(GLTANG_Execution * exec, GLTANG_Value v, int d
     gltang_vm_temp_release(exec, mark);
     return GLTANG_V_NULL;
   }
-  const uint32_t slots = type->descriptor.slot_count;
+  const uint32_t slots = type->header.slot_count;
   for (uint32_t i = 0; i < slots && !*fail; ++i) {
-    GLTANG_Value slot = gltang_vm_custom(gltang_vm_temp_at(exec, mark))->slots[i];
+    GLTANG_CustomObject * source = gltang_vm_custom(gltang_vm_temp_at(exec, mark));
     GLTANG_Value child;
     if (gltang_type_weak_slot(type, i)) {
-      if (slot == GLTANG_V_NULL) {
-        continue;   // never stored into: the copy's stays so
-      }
-      // A cell of the copy's own: sharing the source's would let a store into one slot change the other.
-      const GLTANG_WeakCell * cell = gltang_object(slot);
-      child = gltang_vm_weak_cell_make(exec, cell->target, cell->flags);
-      if (!gltang_v_is_kind(child, GLTANG_OBJ_WEAK)) {
-        *fail = failed_with(child);
+      // The same target, or the same cleared mark, in the copy's own slot: a weak slot is read through the heap (the
+      // poison arm masks it in memory) and is not a stored value to copy, so its target is never copied.
+      child = grheap_weak_read_word(exec->heap, source, gltang_custom_slot(source, type, i));
+      if (child == GLTANG_V_NULL) {
+        continue;   // never stored into, or its target is dead: the copy's stays null
       }
     }
     else {
-      child = copy_rec(exec, slot, depth + 1, fail, pacer, failure);
+      child = copy_rec(exec, *gltang_custom_slot(source, type, i), depth + 1, fail, pacer, failure);
     }
     if (!*fail) {
       // Nothing collects between the child's return and its being stored.
       GLTANG_CustomObject * target = gltang_vm_custom(gltang_vm_temp_at(exec, mark + 1u));
-      (void)grheap_store_word(exec->heap, target, &target->slots[i], child);
+      (void)grheap_store_word(exec->heap, target, gltang_custom_slot(target, type, i), child);
       if (pace(pacer, 1) != GLTANG_ST_OK) {
         *fail = COPY_UNWIND;
       }
@@ -446,10 +443,10 @@ static GLTANG_Value copy_instance(GLTANG_Execution * exec, GLTANG_Value v, int d
     // Plain data, and a flag in the header: copied as they are, with no barrier.
     GLTANG_CustomObject * source = gltang_vm_custom(gltang_vm_temp_at(exec, mark));
     GLTANG_CustomObject * target = gltang_vm_custom(gltang_vm_temp_at(exec, mark + 1u));
-    if (type->descriptor.byte_count) {
-      memcpy(gltang_custom_bytes(target), gltang_custom_bytes(source), type->descriptor.byte_count);
+    if (type->header.byte_count) {
+      memcpy(gltang_custom_bytes(target), gltang_custom_bytes(source), type->header.byte_count);
     }
-    target->flags = (uint16_t)(target->flags | (source->flags & GLTANG_CUSTOM_FLAG_ERROR));
+    target->engine_flags = (uint16_t)(target->engine_flags | (source->engine_flags & GLTANG_CUSTOM_FLAG_ERROR));
   }
   copy = gltang_vm_temp_at(exec, mark + 1u);
   gltang_vm_temp_release(exec, mark);

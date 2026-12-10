@@ -1,0 +1,15 @@
+# 282 a cleared weak slot is not marked
+# defect: the weak range's `cleared` hook stores nothing, so a slot whose target died reads as never set
+# caught by: the weak-slot tests (a dead target reads null and cleared) (testCustom_collector)
+#
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -225,7 +225,7 @@
+   while (grheap_weak_cleared_next(heap, payload, &cursor, &index)) {
+     // The slot is already 0; the mark says it held an object the collector cleared, which a slot never set does
+     // not. Stored through the barrier, as every weak slot is written (the poison arm masks it in memory).
+-    (void)grheap_store_word(heap, payload, &first[index], GLTANG_V_WEAK_CLEARED);
++    (void)heap; (void)first; /* planted: the cleared mark is not stored */
+   }
+ }
+ 

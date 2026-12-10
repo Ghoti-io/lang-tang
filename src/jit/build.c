@@ -2674,10 +2674,11 @@ static void emit_adopt(Ctx * c, uint32_t i, uint32_t d) {
   B(grjit_builder_br_if(c->b, V(t[TMP_C]), copy, instance));
   c->open = false;
   set_block(c, instance);
-  // An instance: copied when its header's flags (vm_internal.h, GLTANG_CustomObject) have the value bit. The flags
-  // are read before the kind is known, which is safe: bytes 4 to 7 of every object are its own header's.
+  // An instance: copied when its header's engine flags (vm_internal.h, GLTANG_CustomObject, runtime-heap's host
+  // instance) have the value bit. The flags are read before the kind is known, which is safe: bytes 4 to 7 of every
+  // object are its own header's.
   cmp(c, GRJIT_CMP_EQ, t[TMP_C], V(t[TMP_X]), I((int64_t)GLTANG_OBJ_CUSTOM));
-  B(grjit_builder_load(c->b, t[TMP_X], c->stack[d - 1u], (int32_t)offsetof(GLTANG_CustomObject, flags), 16, false));
+  B(grjit_builder_load(c->b, t[TMP_X], c->stack[d - 1u], (int32_t)offsetof(GLTANG_CustomObject, engine_flags), 16, false));
   bin(c, GRJIT_OP_AND, t[TMP_D], V(t[TMP_X]), I((int64_t)GLTANG_CUSTOM_FLAG_VALUE));
   cmp(c, GRJIT_CMP_NE, t[TMP_D], V(t[TMP_D]), I(0));
   bin(c, GRJIT_OP_AND, t[TMP_C], V(t[TMP_C]), V(t[TMP_D]));

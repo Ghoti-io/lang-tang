@@ -4,15 +4,15 @@
 #
 --- a/src/vm/container.c
 +++ b/src/vm/container.c
-@@ -436,10 +436,7 @@
+@@ -433,10 +433,7 @@
      if (!*fail) {
        // Nothing collects between the child's return and its being stored.
        GLTANG_CustomObject * target = gltang_vm_custom(gltang_vm_temp_at(exec, mark + 1u));
--      (void)grheap_store_word(exec->heap, target, &target->slots[i], child);
+-      (void)grheap_store_word(exec->heap, target, gltang_custom_slot(target, type, i), child);
 -      if (pace(pacer, 1) != GLTANG_ST_OK) {
 -        *fail = COPY_UNWIND;
 -      }
-+      (void)grheap_store_word(exec->heap, target, &target->slots[i], child); /* planted: not paced */
++      (void)grheap_store_word(exec->heap, target, gltang_custom_slot(target, type, i), child); /* planted: not paced */
      }
    }
    if (!*fail) {

@@ -153,10 +153,11 @@ GLTANG_Result gltang_vm_test_add_native(GLTANG_Library * library, const char * n
 void * gltang_vm_test_handle_object(const GLTANG_NativeCall * call, GLTANG_Handle handle);
 
 /**
- * The cell of weak slot `index` of the instance `handle` names (vm_internal.h, GLTANG_WeakCell), or NULL when
- * the slot is not weak or was never stored into: the collector tests watch its life by its stable ID.
+ * The word of weak slot `index` of the instance `handle` names as it is in memory, loaded and not read through the
+ * heap (so masked while the heap's weak poison arm is on), or 0 when the slot is not weak: the collector tests see
+ * with it that a weak slot is a word of the instance and that a cleared one holds the engine's cleared mark (0x4).
  */
-void * gltang_vm_test_weak_cell(const GLTANG_NativeCall * call, GLTANG_Handle handle, size_t index);
+uint64_t gltang_vm_test_weak_word(const GLTANG_NativeCall * call, GLTANG_Handle handle, size_t index);
 
 /**
  * How many type registries the process has freed: a finalizer reads it to see that its registry was not freed

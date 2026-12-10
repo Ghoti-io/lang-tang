@@ -1,15 +1,15 @@
-# 295 the finalizable heap type has no destroy hook
-# defect: an instance of a type with a finalizer is of the twin heap type, which runs nothing when it dies
+# 295 a finalizable type without the destroy hook
+# defect: a type with a finalizer gets a heap type with no destroy hook, which runs nothing when an instance dies
 # caught by: the finalizer counts (testCustom_collector)
 #
---- a/src/vm/value.c
-+++ b/src/vm/value.c
-@@ -87,7 +87,7 @@
- // hook, and a destroy hook that runs the finalizer (custom.c). A type of its
- // own, chosen when the instance is made, so an instance of a type with none
- // has no destroy hook to run.
--const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT_CODEC("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, gltang_vm_custom_final_restore, &gltang_codec);
-+const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT_CODEC("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, gltang_vm_custom_final_restore, &gltang_codec); /* planted */
- 
- // The cell of a weak slot (vm_internal.h, GLTANG_WeakCell): no trace (its one
- // slot is the weak one, which the heap handles), the value codec's words
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -244,7 +244,7 @@
+   // (gltang_vm_custom_resolve). Nothing else about it differs between types but the destroy hook and the weak spec.
+   snprintf(type->heap_name, sizeof type->heap_name, HEAP_NAME_PREFIX "%016llx %lu %s", (unsigned long long)type->table_hash,
+            (unsigned long)type->header.version, type->name);
+-  const GRHEAP_Type made = GRHEAP_HOST_INSTANCE_TYPE(type->heap_name, &gltang_codec, type->finalizable,
++  const GRHEAP_Type made = GRHEAP_HOST_INSTANCE_TYPE(type->heap_name, &gltang_codec, false, /* planted */
+                                                      type->weak_count ? &gltang_custom_weak_spec : NULL);
+   type->heap_type = made;
+ }

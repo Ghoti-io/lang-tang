@@ -1,0 +1,16 @@
+# 395 the debugger loads a weak slot
+# defect: the debugger loads a weak slot's word rather than reading it through the heap, so a cleared slot shows its mark
+# caught by: testCustom_snapshot (the weak-slot debugger test)
+#
+--- a/src/vm/text.c
++++ b/src/vm/text.c
+@@ -637,8 +637,7 @@
+     GLTANG_Value slot;
+     if (gltang_type_weak_slot(type, i)) {
+       // Read through the heap, never loaded; a cleared slot shows as null, as the slot calls read it.
+-      slot = grheap_weak_read_word(sink->exec->heap, custom, gltang_custom_slot(custom, type, i));
+-      slot = slot == GLTANG_V_WEAK_CLEARED ? GLTANG_V_NULL : slot;
++      slot = *gltang_custom_slot(custom, type, i); /* planted: loaded, not read through the heap */
+     }
+     else {
+       slot = *gltang_custom_slot(custom, type, i);

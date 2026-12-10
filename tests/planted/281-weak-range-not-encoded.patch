@@ -1,0 +1,15 @@
+# 281 the weak range is not declared encoded
+# defect: the weak range's words are declared pointers, not encoded values, so an immediate (true, a function) is taken for a bad pointer and cleared
+# caught by: the immediate rows of the never-set test (testCustom_collector)
+#
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -229,7 +229,7 @@
+   }
+ }
+ 
+-const GRHEAP_WeakSpec gltang_custom_weak_spec = {GRHEAP_WEAK_RANGE, 0, 0, 0, true, weak_cleared};
++const GRHEAP_WeakSpec gltang_custom_weak_spec = {GRHEAP_WEAK_RANGE, 0, 0, 0, false, weak_cleared}; /* planted: not encoded */
+ 
+ void gltang_vm_type_init_heap(GLTANG_Type * type) {
+   // The header the heap is given: the host's as checked, with the engine's hooks around the host's. A finalizer is

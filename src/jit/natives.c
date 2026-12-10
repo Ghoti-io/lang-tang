@@ -89,7 +89,7 @@ _Static_assert(GLTANG_JIT_MAX_CALL_ARGS + 1u <= 16u, "a native call's callee and
 
 /** The type of a host-defined value, its identity; NULL for any other value. */
 static inline const GLTANG_Type * type_of(GLTANG_Value v) {
-  return gltang_v_is_custom(v) ? gltang_vm_custom(v)->type : NULL;
+  return gltang_v_is_custom(v) ? gltang_custom_type(gltang_vm_custom(v)) : NULL;
 }
 
 /**
@@ -440,7 +440,7 @@ static GRJIT_NativeResult thunk_index(void * context, uint64_t execution, uint64
   bool hit = false;
   if (gltang_v_is_custom(container)) {
     ++exec->jit_stats.custom_calls;
-    hit = site_hit(exec, GLTANG_OP_INDEX, gltang_vm_custom(container)->type, 0);
+    hit = site_hit(exec, GLTANG_OP_INDEX, gltang_custom_type(gltang_vm_custom(container)), 0);
   }
   exec->suspend_mode = 1;
   GLTANG_Value result = hit ? gltang_vm_custom_index(exec, container, index) : gltang_vm_op_index(exec, container, index);
@@ -461,7 +461,7 @@ static GRJIT_NativeResult thunk_slice(void * context, uint64_t execution, uint64
   bool hit = false;
   if (gltang_v_is_custom(container)) {
     ++exec->jit_stats.custom_calls;
-    hit = site_hit(exec, GLTANG_OP_SLICE, gltang_vm_custom(container)->type, 0);
+    hit = site_hit(exec, GLTANG_OP_SLICE, gltang_custom_type(gltang_vm_custom(container)), 0);
   }
   exec->suspend_mode = 1;
   GLTANG_Value result;
@@ -486,7 +486,7 @@ static GRJIT_NativeResult thunk_value_attr(void * context, uint64_t execution, u
   bool hit = false;
   if (gltang_v_is_custom(container)) {
     ++exec->jit_stats.custom_calls;
-    hit = site_hit(exec, GLTANG_OP_ATTR, gltang_vm_custom(container)->type, 0);
+    hit = site_hit(exec, GLTANG_OP_ATTR, gltang_custom_type(gltang_vm_custom(container)), 0);
   }
   GLTANG_Value result = attribute(exec, container, constant, 1, hit);
   exec->standing = false;
@@ -512,7 +512,7 @@ static GRJIT_NativeResult cast(GLTANG_Execution * exec, uint64_t value, uint64_t
   if (custom) {
     ++exec->jit_stats.custom_calls;
     exec->suspend_mode = 1;
-    hit = site_hit(exec, GLTANG_OP_CAST, gltang_vm_custom(value)->type, (uint8_t)type);
+    hit = site_hit(exec, GLTANG_OP_CAST, gltang_custom_type(gltang_vm_custom(value)), (uint8_t)type);
   }
   GLTANG_Value result = hit ? gltang_vm_op_custom_cast(exec, value, (GLTANG_Cast_Type)type) : gltang_vm_op_cast(exec, value, (GLTANG_Cast_Type)type);
   exec->standing = false;
@@ -597,7 +597,7 @@ static GRJIT_NativeResult thunk_neg(void * context, uint64_t execution, uint64_t
   ++exec->jit_stats.custom_calls;
   exec->suspend_mode = 1;
   // An instance's `-x` is its type's (gltang_vm_op_neg tests for numbers first): a hit calls it directly.
-  if (gltang_v_is_custom(value) && site_hit(exec, GLTANG_OP_NEG, gltang_vm_custom(value)->type, 0)) {
+  if (gltang_v_is_custom(value) && site_hit(exec, GLTANG_OP_NEG, gltang_custom_type(gltang_vm_custom(value)), 0)) {
     return answered(exec, gltang_vm_custom_neg(exec, value));
   }
   return answered(exec, gltang_vm_op_neg(exec, value));
@@ -824,7 +824,7 @@ static GRJIT_NativeResult thunk_set_index(void * context, uint64_t execution, ui
   exec->suspend_mode = 1;
   // An instance's store is its type's, whatever the index and with no adoption (gltang_vm_op_set_index's
   // custom arm): a hit calls it directly.
-  if (gltang_v_is_custom(container) && site_hit(exec, GLTANG_OP_SET_INDEX, gltang_vm_custom(container)->type, 0)) {
+  if (gltang_v_is_custom(container) && site_hit(exec, GLTANG_OP_SET_INDEX, gltang_custom_type(gltang_vm_custom(container)), 0)) {
     return answered(exec, gltang_vm_custom_set_index(exec, container, index, value));
   }
   return answered(exec, gltang_vm_op_set_index(exec, container, index, value, adopt != 0));
@@ -856,7 +856,7 @@ static GRJIT_NativeResult thunk_set_attr(void * context, uint64_t execution, uin
   // hit calls it directly. The temporaries moved with any collection, the type with none.
   const GLTANG_Value held = gltang_vm_temp_at(exec, mark);
   GLTANG_Value r;
-  if (gltang_v_is_custom(held) && site_hit(exec, GLTANG_OP_SET_ATTR, gltang_vm_custom(held)->type, 0)) {
+  if (gltang_v_is_custom(held) && site_hit(exec, GLTANG_OP_SET_ATTR, gltang_custom_type(gltang_vm_custom(held)), 0)) {
     r = gltang_vm_custom_set_attr(exec, held, name, gltang_vm_temp_at(exec, mark + 1u));
   }
   else {

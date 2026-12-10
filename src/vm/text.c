@@ -605,8 +605,7 @@ __attribute__((noinline))
 #endif
 static GLTANG_Status render_inspected(GLTANG_Sink * sink, GLTANG_Value v, int depth, bool * too_deep) {
   GLTANG_CustomObject * custom = gltang_vm_custom(v);
-  const GLTANG_Type * type = custom->type;
-  const GLTANG_TypeDescriptor * d = &type->descriptor;
+  const GLTANG_Type * type = gltang_custom_type(custom);
   GLTANG_Status st = text(sink, "Custom: ");
   if (st == GLTANG_ST_OK) {
     st = text(sink, type->name);
@@ -614,10 +613,10 @@ static GLTANG_Status render_inspected(GLTANG_Sink * sink, GLTANG_Value v, int de
   if (st != GLTANG_ST_OK) {
     return st;
   }
-  if (d->inspect) {
+  if (type->table.inspect) {
     char local[GLTANG_INSPECT_MAX + 1u];
     local[0] = '\0';
-    size_t n = d->inspect(d->user, gltang_custom_bytes(custom), d->byte_count, local, sizeof local);
+    size_t n = type->table.inspect(type->header.user, gltang_custom_bytes(custom), type->header.byte_count, local, sizeof local);
     // As snprintf: what was written is at most the buffer, and it stops at the first NUL whatever the answer says.
     n = n < GLTANG_INSPECT_MAX ? n : GLTANG_INSPECT_MAX;
     local[GLTANG_INSPECT_MAX] = '\0';
@@ -635,9 +634,14 @@ static GLTANG_Status render_inspected(GLTANG_Sink * sink, GLTANG_Value v, int de
     if (i) {
       st = text(sink, ", ");
     }
-    GLTANG_Value slot = custom->slots[i];
+    GLTANG_Value slot;
     if (gltang_type_weak_slot(type, i)) {
-      slot = slot ? ((const GLTANG_WeakCell *)gltang_object(slot))->target : GLTANG_V_NULL;
+      // Read through the heap, never loaded; a cleared slot shows as null, as the slot calls read it.
+      slot = grheap_weak_read_word(sink->exec->heap, custom, gltang_custom_slot(custom, type, i));
+      slot = slot == GLTANG_V_WEAK_CLEARED ? GLTANG_V_NULL : slot;
+    }
+    else {
+      slot = *gltang_custom_slot(custom, type, i);
     }
     if (st == GLTANG_ST_OK) {
       st = gltang_vm_render(sink, slot, GLTANG_RENDER_ELEMENT, depth + 1, too_deep);
@@ -743,7 +747,7 @@ GLTANG_Status gltang_vm_render(GLTANG_Sink * sink, GLTANG_Value v, GLTANG_Render
         return GLTANG_ST_OK;
       }
       GLTANG_Status st = text(sink, "Custom: ");
-      return st == GLTANG_ST_OK ? text(sink, gltang_type_name(gltang_vm_custom(v)->type)) : st;
+      return st == GLTANG_ST_OK ? text(sink, gltang_type_name(gltang_custom_type(gltang_vm_custom(v)))) : st;
     }
     case GLTANG_KIND_ERROR: {
       GLTANG_ErrorKind kind = gltang_vm_error_kind(v);

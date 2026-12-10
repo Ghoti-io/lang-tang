@@ -4,11 +4,11 @@
 #
 --- a/src/vm/container.c
 +++ b/src/vm/container.c
-@@ -449,7 +449,7 @@
-     if (type->descriptor.byte_count) {
-       memcpy(gltang_custom_bytes(target), gltang_custom_bytes(source), type->descriptor.byte_count);
+@@ -446,7 +446,7 @@
+     if (type->header.byte_count) {
+       memcpy(gltang_custom_bytes(target), gltang_custom_bytes(source), type->header.byte_count);
      }
--    target->flags = (uint16_t)(target->flags | (source->flags & GLTANG_CUSTOM_FLAG_ERROR));
+-    target->engine_flags = (uint16_t)(target->engine_flags | (source->engine_flags & GLTANG_CUSTOM_FLAG_ERROR));
 +    (void)source; /* planted: the mark is not copied */
    }
    copy = gltang_vm_temp_at(exec, mark + 1u);

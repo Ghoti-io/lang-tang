@@ -471,14 +471,16 @@ GRHEAP_Result gltang_vm_template_restore(GRCORE_Context * context, void * payloa
   return res;
 }
 
-/** The types of the engine, by the names a heap image records them under. */
+/** The types of the engine, by the names a heap image records them under: its own, and each attached host type's (custom.c). */
 static const GRHEAP_Type * resolve_type(void * user, const char * name) {
-  (void)user;
+  if (gltang_vm_custom_heap_name(name)) {
+    return gltang_vm_custom_resolve(user, name);
+  }
   const GRHEAP_Type * const types[] = {
     &gltang_type_integer, &gltang_type_float, &gltang_type_string, &gltang_type_array,
     &gltang_type_array_store, &gltang_type_map, &gltang_type_map_store, &gltang_type_error,
     &gltang_type_library, &gltang_type_native, &gltang_type_template, &gltang_type_rng,
-    &gltang_type_custom, &gltang_type_custom_final, &gltang_type_weak_cell, &gltang_type_pending,
+    &gltang_type_pending,
   };
   for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
     if (!strcmp(types[i]->name, name)) {
@@ -1072,11 +1074,14 @@ GLTANG_Result gltang_snapshot_take(GLTANG_Execution * execution, GLTANG_Snapshot
     return GLTANG_ERR_INVALID;
   }
   GRCORE_Snapshot * snapshot = NULL;
+  // The heap calls a host type's `encode` with the type alone: the execution a refusal is named in is kept on this
+  // thread while the take runs (custom.c).
+  gltang_vm_custom_snapshot_scope(execution);
   GRCORE_Result r = grcore_context_snapshot(execution->context, NULL, &snapshot);
+  gltang_vm_custom_snapshot_scope(NULL);
   if (r != GRCORE_OK) {
-    // An instance of a host-defined type refused the image (its heap type's
-    // hook, custom.c: raw bytes with no `snapshot`, or one that answered false),
-    // and named its type.
+    // An instance of a host-defined type refused the image (custom.c: raw
+    // bytes with no `encode`, or one that refused), and named its type.
     if (execution->snapshot_refused_name || (execution->handles && execution->handles->snapshot_refused)) {
       return GLTANG_ERR_UNSUPPORTED;
     }
@@ -1126,7 +1131,11 @@ GLTANG_Result gltang_snapshot_restore(GLTANG_Execution * execution, const GLTANG
   core.entry = gltang_execution_entry;
   core.entry_state = execution;
   core.pause_file = execution->program ? execution->program->file : NULL;
-  return from_core(grcore_context_restore(execution->context, snapshot, &core));
+  // As for a take: a host type's `decode` is called with the type alone.
+  gltang_vm_custom_snapshot_scope(execution);
+  GRCORE_Result r = grcore_context_restore(execution->context, snapshot, &core);
+  gltang_vm_custom_snapshot_scope(NULL);
+  return from_core(r);
 }
 
 GLTANG_Snapshot * gltang_snapshot_retain(GLTANG_Snapshot * snapshot) {

@@ -4,16 +4,15 @@
 #
 --- a/src/library/types.c
 +++ b/src/library/types.c
-@@ -180,11 +180,7 @@
-     h = fnv_u64(h, t->value_type ? 1u : 0u);
-     h = fnv_u64(h, t->finalizable ? 1u : 0u);
-     h = fnv_u64(h, t->weak_count);
--    for (uint32_t i = 0; i < t->descriptor.slot_count; ++i) {
--      if (gltang_type_weak_slot(t, i)) {
--        h = fnv_u64(h, i);
--      }
--    }
-+    /* planted: the weak slots' indices are not folded in */
+@@ -197,7 +197,10 @@
+     }
    }
-   if (t->descriptor.snapshot || t->descriptor.inspect) {
-     // Story 8's members, likewise only when declared: whether the bytes have hooks, and whether there is a view.
+   uint64_t h = 0;
+-  if (grcore_host_type_hash(&t->header, ids, count, &h) != GRCORE_OK) {
++  GRCORE_HostType stripped = t->header;
++  stripped.weak_slots = NULL; /* planted: the weak slots are not hashed */
++  stripped.weak_slot_count = 0;
++  if (grcore_host_type_hash(&stripped, ids, count, &h) != GRCORE_OK) {
+     return false;
+   }
+   if (t->resumable || t->continuation_count) {

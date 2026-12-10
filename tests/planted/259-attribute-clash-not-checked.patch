@@ -4,12 +4,12 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -128,7 +128,7 @@
+@@ -162,7 +162,7 @@
        return GLTANG_OK;
      }
    }
--  if (clashes(hs, registry) || attribute_clashes(hs, registry)) {
-+  if (clashes(hs, registry)) { /* planted: attributes are not compared */
+-  if (clashes(execution, hs, registry) || attribute_clashes(hs, registry)) {
++  if (clashes(execution, hs, registry)) { /* planted: attributes are not compared */
      return GLTANG_ERR_INVALID;
    }
    if (hs->registry_count == hs->registry_capacity) {

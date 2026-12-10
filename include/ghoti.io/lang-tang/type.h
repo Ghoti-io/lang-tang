@@ -26,7 +26,8 @@
  * `<`, `==`, `a.b`, `a[i]` and `a[i:j]` the way the host says.
  *
  * **One kind, many types.** Every host-defined value is of the one kind
- * ::GLTANG_KIND_CUSTOM. An *instance* is one object in the execution's heap:
+ * ::GLTANG_KIND_CUSTOM. An *instance* is one object in the execution's heap,
+ * laid out as runtime-heap's host instance (`ghoti.io/runtime-heap/host.h`):
  * a pointer to its type, a fixed number of **value slots** and a fixed number
  * of **raw bytes**, both fixed by the type and zero-filled when it is made. A
  * slot holds any value of the program (an array, a map, another instance),
@@ -43,35 +44,47 @@
  * **The collector model.** What a type may keep, and how the collector sees it:
  *  - *Strong slots*: every slot not listed in `weak_slots`. It keeps what it
  *    holds alive, and the collector updates it when the object moves.
- *  - *Weak slots*: the slot indices listed in `weak_slots`. A weak slot does
- *    not keep its target alive: once nothing else holds the target, a
- *    collection clears it, and ::gltang_handle_custom_slot_get then answers
- *    null and ::gltang_handle_custom_slot_cleared true. No host code runs when
- *    a slot clears; the host learns of it by reading. A weak slot is read and
- *    written with the same slot calls as a strong one. It holds null, a
- *    boolean, a function, or a value that is stored by reference: a string, a
- *    library, a native or template, a random generator, or an instance of a
- *    type with reference semantics. A number, an array, a map, an error and an
- *    instance of a value type are refused (each is copied, or boxed, when it is
- *    stored, so what the slot held would be a copy that nothing else holds). A
- *    weak slot is kept in a small object of its own, made at its first
- *    non-null store, so an execution whose heap holds one cannot be in a
- *    snapshot (the refusal names the instance's type).
+ *  - *Weak slots*: the slot indices listed in the header's `weak_slots`, in
+ *    increasing order. A weak slot does not keep its target alive: once
+ *    nothing else holds the target, a collection clears it, and
+ *    ::gltang_handle_custom_slot_get then answers null and
+ *    ::gltang_handle_custom_slot_cleared true. No host code runs when a slot
+ *    clears; the host learns of it by reading. A weak slot is read and written
+ *    with the same slot calls as a strong one. It holds null, a boolean, a
+ *    function, or a value that is stored by reference: a string, a library, a
+ *    native or template, a random generator, or an instance of a type with
+ *    reference semantics. A number, an array, a map, an error and an instance
+ *    of a value type are refused (each is copied, or boxed, when it is stored,
+ *    so what the slot held would be a copy that nothing else holds). A weak
+ *    slot is a word of the instance itself, in the instance's weak range
+ *    (runtime-core's `grcore_host_type_slot_place` places the weak slots after
+ *    the strong ones), so storing into one allocates nothing. A snapshot
+ *    carries a weak slot's target only when something else in it reaches the
+ *    target, as a collection would; one it leaves out reads null after the
+ *    restore, and is not reported cleared.
  *  - *Raw bytes*: plain data the collector never reads. They are copied in and
  *    out (::gltang_handle_custom_read_bytes, ::gltang_handle_custom_write_bytes)
  *    or reached in place (::gltang_handle_custom_bytes), through a pointer that
- *    is stable until the callback returns.
- *  - *A finalizer*: `finalizer(user, bytes, byte_count)` runs exactly once per
- *    instance, when a collection finds it unreachable or when its context is
- *    destroyed, whichever comes first. It is plain C: it may free host memory
- *    the bytes name, and must not allocate in the engine's heap, touch another
- *    value, call the engine or run guest code. It sees whatever the bytes hold,
- *    all zeros included (an instance that was made and never written). The
- *    registry, its descriptors and `user` are valid while it runs, even after
- *    the host has released its own reference to the registry and the execution
- *    has been destroyed: an instance of a type with a finalizer holds a
- *    reference to its registry, which it lets go after the finalizer returns.
- *    An instance of a type with no finalizer costs nothing for it.
+ *    is stable until the callback returns. Under GC torture the heap puts a
+ *    canary after them and scans them for a word that names a live object of
+ *    the heap (runtime-heap's `host.h`): a reference kept only in raw bytes is
+ *    no reference, and its target is collected.
+ *  - *A finalizer*: the header's `finalizer(type, bytes, byte_count)` runs
+ *    exactly once per instance, when a collection finds it unreachable or when
+ *    its context is destroyed, whichever comes first. It is given the type
+ *    (the registry's copy of the header, whose `user` is the descriptor's) and
+ *    the instance's raw bytes, never the instance: by the time it runs the
+ *    instance has no type and its slots are cleared, so nothing of it can be
+ *    reached. It is plain C: it may free host memory the bytes name, and must
+ *    not allocate in the engine's heap, touch another value, call the engine
+ *    or run guest code. It sees whatever the bytes hold, all zeros included
+ *    (an instance that was made and never written). A type with a finalizer
+ *    has raw bytes: what a finalizer releases is what an instance's bytes
+ *    name. The registry, its descriptors and `user` are valid while it runs,
+ *    even after the host has released its own reference to the registry and
+ *    the execution has been destroyed: an instance of a type with a finalizer
+ *    holds a reference to its registry, which it lets go after the finalizer
+ *    returns. An instance of a type with no finalizer costs nothing for it.
  *  - *Identity*: an instance's identity is its stable ID
  *    (::gltang_handle_custom_id), never its address, which a collector may
  *    change. An ID is never reused within the execution (each execution has
@@ -81,8 +94,9 @@
  *    forgets an instance's ID before its finalizer runs, so a host that keys a
  *    table of its own by ID writes the ID into the raw bytes when it asks for it.
  *
- * **Copy semantics.** `copy_semantics` is ::GLTANG_COPY_REFERENCE (the default)
- * or ::GLTANG_COPY_VALUE. An instance of a value type is copied wherever the
+ * **Copy semantics.** A type is a reference type (the default) or, with the
+ * header's flag `GRCORE_HOST_TYPE_VALUE`, a value type. An instance of a value
+ * type is copied wherever the
  * language copies an array or a map: when it is stored into a container
  * (`[m]`, `a[i] = m`, `{"k": m}`), into a slot or a container through the
  * handle API, and as an element of a container that is copied. Assigning it to a
@@ -93,8 +107,8 @@
  * `Host function failed`), and otherwise the default copy: a new instance of the
  * type, each strong slot copied as a stored value is (a container deeply, an
  * instance of a value type recursively, anything else by reference), each weak
- * slot given a cell of its own with the same target, and the raw bytes and the
- * error mark copied exactly. A copy shares the depth limit of a container's
+ * slot given the same target (or left cleared, as the original's is), and the
+ * raw bytes and the error mark copied exactly. A copy shares the depth limit of a container's
  * (`Recursion Limit Exceeded`) and is paced as one. A value type's `==` is still
  * identity unless it implements `equal`, so a stored copy is not `==` its
  * original. An operation's answer is stored as it is (the language takes an
@@ -108,28 +122,43 @@
  * `Host function failed` for the same reason. On a value type with no
  * finalizer a decline makes the default copy.
  *
- * **The descriptor** (::GLTANG_TypeDescriptor) says what a type is: its name
- * and version, its slot and byte counts, whether it is thread-safe, a `user`
- * pointer shared by every instance, and its *operation table*. Every operation
- * is optional. The registry copies the descriptor when it is added, so the
- * host's struct need not outlive the call.
+ * **The descriptor** (::GLTANG_TypeDescriptor) is runtime-core's engine-neutral
+ * header (`GRCORE_HostType`, `ghoti.io/runtime-core/b/hosttype.h`) followed by
+ * this engine's operation table (::GLTANG_TypeTable). The header says what a
+ * type is, the same for every engine that runs it: its name and version, its
+ * slot and byte counts, its flags (thread-safe, value semantics), a `user`
+ * pointer shared by every instance, which slots are weak, its finalizer and
+ * the `encode` and `decode` hooks of its raw bytes in a snapshot. The table
+ * says what its instances do here. Every operation is optional. Both are
+ * size-prefixed: the header by its `size`, the table by its own `size`, and
+ * the table is found `header.size` bytes past the header, so a host compiled
+ * against a shorter header of either still works. The registry copies the
+ * descriptor when it is added, so the host's struct need not outlive the
+ * call.
  *
  * **The registry** (::GLTANG_TypeRegistry) holds descriptors. The host
  * creates it, adds each descriptor with ::gltang_type_registry_add (which
  * gives the ::GLTANG_Type, the handle a host makes instances with), and
  * attaches it to an execution with ::gltang_execution_attach_types. Attaching **seals** it: a sealed registry refuses `add`, and
  * is read by every execution and thread with no lock. The execution retains it
- * for its whole life. A registry holding a type that is not `thread_safe` is
+ * for its whole life. A registry holding a type that is not thread-safe is
  * **bound** to the first context it is attached to, and attaching it to an
- * execution of any other context is refused.
+ * execution of any other context is refused. A registry is **replaced** by its
+ * next generation (::gltang_type_registry_next_generation): the same id, the
+ * next generation, filled and sealed afresh. Its types are new types, so
+ * anything keyed by a type of the old generation misses.
  *
- * **Identity.** A type is the same type as another only if its registry, its
- * name and its version are all the same: two registries that each hold a
- * `money` version 1 hold two types. A registry's id is unique in the process
- * and never reused. A type's *table hash* covers what it declares (name,
- * version, slot and byte counts, `thread_safe`, which operations it
- * implements, and its guest calls, copy semantics, finalizer and weak slots
- * when it declares them), never an address.
+ * **Identity.** A type is the same type as another only if its registry id,
+ * its registry generation, its name and its version are all the same: two
+ * registries that each hold a `money` version 1 hold two types, and so do two
+ * generations of one registry. A registry's id is unique in the process and
+ * never reused. A type's *table hash* covers what it declares (runtime-core's
+ * `grcore_host_type_hash` of the header and the operations it implements:
+ * name, version, slot and byte counts, thread safety, copy semantics and weak
+ * slots; and its guest calls, finalizer, snapshot hooks and debugger view when
+ * it declares them), never an address. One execution holds one type of a name
+ * and version: its instances live in a heap that knows a type by its name and
+ * version, which is also how a snapshot names it.
  *
  * **Operations.** An operation is a host callback, called as a native is
  * (handle.h): it is given the call object and handles, it reads and makes
@@ -298,17 +327,19 @@
  *
  * **Snapshots and the debugger.** A snapshot writes an instance's type by its
  * name, version and table hash (::gltang_type_table_hash), its slots as the
- * values they hold (a weak slot as its cell, which an image carries), its
- * flags, and its raw bytes through the type's `snapshot` member; a restore
- * finds the type of that name and version among the destination execution's
- * attached registries, requires the same table hash, and rebuilds the bytes
- * through `restore`. The bytes may name host memory, so nothing writes them
- * but the type: a type with raw bytes and no `snapshot` makes a take refuse,
- * and a type the destination does not have (or has with another table) makes
- * a restore refuse; each names the type (::gltang_snapshot_refused_type,
- * ::gltang_snapshot_refused_type_name). A type with no raw bytes needs no
- * hook. A restored instance of a type with a finalizer is finalized like any
- * other, once its `restore` has run; one whose restore was refused never is.
+ * values they hold (a weak slot as its target when the image holds it, and
+ * cleared otherwise), its flags, and its raw bytes through the header's
+ * `encode`; a restore finds the type of that name and version among the
+ * destination execution's attached registries, requires the same table hash,
+ * and rebuilds the bytes through `decode`. The bytes may name host memory, so
+ * nothing writes them but the type: a type with raw bytes and no `encode`
+ * makes a take refuse, and a type the destination does not have (or has with
+ * another table) makes a restore refuse; each names the type
+ * (::gltang_snapshot_refused_type, ::gltang_snapshot_refused_type_name). An
+ * `encode` or `decode` that answers anything but `GRCORE_OK` refuses too. A
+ * type with no raw bytes needs no hook. A restored instance of a type with a
+ * finalizer is finalized like any other, once its `decode` has run; one whose
+ * restore was refused never is.
  * The debugger's view of an instance is the type's name and its slots, or the
  * text of the type's `inspect` member, which is plain C over the raw bytes: no
  * host callback runs while a debugger reads a paused execution.
@@ -326,6 +357,7 @@
 
 #include <ghoti.io/lang-tang/core.h>
 #include <ghoti.io/lang-tang/handle.h>
+#include <ghoti.io/runtime-core/b/hosttype.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -335,14 +367,14 @@
 extern "C" {
 #endif
 
-/** @brief The longest a type's name is, in bytes. */
-#define GLTANG_TYPE_NAME_MAX 64u
+/** @brief The longest a type's name is, in bytes: runtime-core's `GRCORE_HOST_TYPE_NAME_MAX`. */
+#define GLTANG_TYPE_NAME_MAX GRCORE_HOST_TYPE_NAME_MAX
 
-/** @brief The most value slots an instance has. */
-#define GLTANG_TYPE_SLOTS_MAX 65535u
+/** @brief The most value slots an instance has: runtime-core's `GRCORE_HOST_TYPE_SLOTS_MAX`. */
+#define GLTANG_TYPE_SLOTS_MAX GRCORE_HOST_TYPE_SLOTS_MAX
 
-/** @brief The most raw bytes an instance has (1 MiB). */
-#define GLTANG_TYPE_BYTES_MAX 1048576u
+/** @brief The most raw bytes an instance has (1 MiB): runtime-core's `GRCORE_HOST_TYPE_BYTES_MAX`. */
+#define GLTANG_TYPE_BYTES_MAX GRCORE_HOST_TYPE_BYTES_MAX
 
 /** @brief A set of descriptors, sealed when it is attached. Opaque; reference counted. */
 typedef struct GLTANG_TypeRegistry GLTANG_TypeRegistry;
@@ -357,8 +389,9 @@ typedef enum GLTANG_OpStatus {
 } GLTANG_OpStatus;
 
 /**
- * @brief The operations of a type, in the order a table hash lists them. A bit
- *   of ::GLTANG_TypeDescriptor::resumable_ops is `1u << GLTANG_TYPE_OP_*`.
+ * @brief The operations of a type, in the order a table hash lists them: each
+ *   is the identifier `grcore_host_type_hash` is given for it. A bit of
+ *   ::GLTANG_TypeTable::resumable_ops is `1u << GLTANG_TYPE_OP_*`.
  */
 typedef enum GLTANG_TypeOp {
   GLTANG_TYPE_OP_ADD = 0,
@@ -388,12 +421,6 @@ typedef enum GLTANG_TypeOp {
   GLTANG_TYPE_OP_COPY,    ///< Never resumable: the copy is made inside the language's container copy, which cannot suspend.
   GLTANG_TYPE_OP_COUNT
 } GLTANG_TypeOp;
-
-/** @brief How an instance of a type is stored (type.h, "Copy semantics"). */
-typedef enum GLTANG_CopySemantics {
-  GLTANG_COPY_REFERENCE = 0,  ///< Stored by reference, as a function is: the default.
-  GLTANG_COPY_VALUE           ///< Copied wherever an array or a map is copied.
-} GLTANG_CopySemantics;
 
 /**
  * @brief The continuation of a guest call (::gltang_call_guest): called with
@@ -557,58 +584,6 @@ typedef GLTANG_OpStatus (*GLTANG_TypeCopyFn)(GLTANG_NativeCall * call,
     void * user, GLTANG_Handle self);
 
 /**
- * @brief Releases what an instance's raw bytes name, once, when the instance
- *   dies (type.h, "The collector model").
- *
- * @param user The descriptor's `user`.
- * @param bytes The instance's raw bytes, in place; all zeros if nothing wrote
- *   them. Valid for the call only.
- * @param byte_count The type's byte count.
- */
-typedef void (*GLTANG_TypeFinalizeFn)(void * user, void * bytes, size_t byte_count);
-
-/** @brief Where a type's `snapshot` writes an instance's raw bytes. Opaque; valid for the call only. */
-typedef struct GLTANG_SnapshotWriter GLTANG_SnapshotWriter;
-
-/** @brief Where a type's `restore` reads them back. Opaque; valid for the call only. */
-typedef struct GLTANG_SnapshotReader GLTANG_SnapshotReader;
-
-/**
- * @brief Writes what an instance's raw bytes mean, for a snapshot (type.h,
- *   "Snapshots and the debugger").
- *
- * Plain C, on the execution's owner thread, inside a take: it must not call
- * any other lang-tang function or touch the heap. It writes with
- * ::gltang_snapshot_write whatever its `restore` needs to rebuild the bytes:
- * the bytes themselves when they are plain data, or the names of what host
- * pointers in them point at.
- *
- * @param user The descriptor's `user`.
- * @param bytes The instance's raw bytes. Read only; valid for the call only.
- * @param byte_count The type's byte count.
- * @param writer Where to write.
- * @return true; false refuses the snapshot, naming the type.
- */
-typedef bool (*GLTANG_TypeSnapshotFn)(void * user, const void * bytes, size_t byte_count, GLTANG_SnapshotWriter * writer);
-
-/**
- * @brief Rebuilds an instance's raw bytes from what its `snapshot` wrote.
- *
- * Plain C, on the destination execution's owner thread, inside a restore: it
- * must not call any other lang-tang function or touch the heap. It must read
- * exactly what `snapshot` wrote (::gltang_snapshot_read); bytes left unread
- * refuse the restore.
- *
- * @param user The destination descriptor's `user`.
- * @param reader What `snapshot` wrote.
- * @param bytes The new instance's raw bytes, all zeros, to fill in.
- * @param byte_count The type's byte count.
- * @return true; false refuses the restore, naming the type. A refused restore
- *   never finalizes the instance.
- */
-typedef bool (*GLTANG_TypeRestoreFn)(void * user, GLTANG_SnapshotReader * reader, void * bytes, size_t byte_count);
-
-/**
  * @brief The debugger's text for an instance, in place of its slots.
  *
  * Plain C, as `snprintf` is: it writes at most `size` bytes (the last a NUL)
@@ -626,39 +601,19 @@ typedef bool (*GLTANG_TypeRestoreFn)(void * user, GLTANG_SnapshotReader * reader
 typedef size_t (*GLTANG_TypeInspectFn)(void * user, const void * bytes, size_t byte_count, char * buffer, size_t size);
 
 /**
- * @brief Appends bytes to what a `snapshot` writes. ::GLTANG_ERR_INVALID for a
- *   NULL writer or data with a non-zero size; ::GLTANG_ERR_OOM. A failed write
- *   fails the take whatever the hook answers.
- */
-GLTANG_API GLTANG_Result gltang_snapshot_write(GLTANG_SnapshotWriter * writer, const void * data, size_t size);
-
-/**
- * @brief Reads the next `size` bytes a `snapshot` wrote. ::GLTANG_ERR_INVALID
- *   for a NULL reader, for data NULL with a non-zero size, and for a read past
- *   what was written (nothing is read then).
- */
-GLTANG_API GLTANG_Result gltang_snapshot_read(GLTANG_SnapshotReader * reader, void * data, size_t size);
-
-/** @brief How many of the bytes a `snapshot` wrote are still unread; 0 for NULL. */
-GLTANG_API size_t gltang_snapshot_remaining(const GLTANG_SnapshotReader * reader);
-
-/**
- * @brief What a type is. Size-prefixed: set `size` to
- *   `sizeof(GLTANG_TypeDescriptor)` (::GLTANG_TYPE_DESCRIPTOR_INIT does), and
- *   zero what you do not use.
+ * @brief The operation table of a type: what its instances do in this engine.
+ *   Size-prefixed: `size` is `sizeof(GLTANG_TypeTable)` as the host compiled
+ *   it (::GLTANG_TYPE_DESCRIPTOR_INIT sets it), and zero what you do not use.
  *
- * Members are added only at the end. A registry reads a member only when
- * `size` covers it, so a module compiled against this header keeps working
- * with a later engine, the members it does not know being empty.
+ * It is found `header.size` bytes past the descriptor's header
+ * (`grcore_host_type_table`), never at a member offset, so a host compiled
+ * against a shorter runtime-core header still has its table read. Members are
+ * added only at the end. A registry reads a member only when `size` covers it,
+ * so a module compiled against this header keeps working with a later engine,
+ * the members it does not know being empty.
  */
-typedef struct GLTANG_TypeDescriptor {
-  size_t size;                   ///< `sizeof(GLTANG_TypeDescriptor)` as the host compiled it.
-  const char * name;             ///< 1 to ::GLTANG_TYPE_NAME_MAX of `[A-Za-z0-9_]`, not starting with a digit. Copied.
-  uint32_t version;              ///< The type's version: with the name, what a type is called.
-  uint32_t slot_count;           ///< Value slots per instance, at most ::GLTANG_TYPE_SLOTS_MAX.
-  uint32_t byte_count;           ///< Raw bytes per instance, at most ::GLTANG_TYPE_BYTES_MAX.
-  bool thread_safe;              ///< Its operations and `user` may be used from several threads at once.
-  void * user;                   ///< Given to every operation; immutable once attached, or synchronised by the host.
+typedef struct GLTANG_TypeTable {
+  size_t size;                   ///< `sizeof(GLTANG_TypeTable)` as the host compiled it.
   GLTANG_TypeBinaryFn add;       ///< `+`
   GLTANG_TypeBinaryFn subtract;  ///< `-`
   GLTANG_TypeBinaryFn multiply;  ///< `*`
@@ -676,7 +631,6 @@ typedef struct GLTANG_TypeDescriptor {
   GLTANG_TypeIndexGetFn index_get;     ///< `self[index]`
   GLTANG_TypeIndexSetFn index_set;     ///< `self[index] = value`
   GLTANG_TypeSliceFn slice;            ///< `self[start:stop:step]`
-  // Added after the first version (story 6); a descriptor sized without them leaves them empty.
   GLTANG_TypeIteratorBeginFn iterator_begin;  ///< `for (x : self)`
   GLTANG_TypeIteratorNextFn iterator_next;    ///< one step of an iterator of this type
   GLTANG_TypeCallFn call;                     ///< `self(args...)`
@@ -684,45 +638,79 @@ typedef struct GLTANG_TypeDescriptor {
   GLTANG_TypeTruthyFn truthy;                 ///< `if (self)`, `!self`, `self && x`, `self as bool`
   GLTANG_TypePrintFn print;                   ///< `print self`
   GLTANG_TypeToStringFn to_string;            ///< `self as string`, an element's text
-  // Added after story 6 (guest calls); a descriptor sized without them declares nothing resumable.
   uint32_t resumable_ops;                     ///< A bit `1u << GLTANG_TYPE_OP_*` for each operation that may call guest code; not `truthy` or `copy`, and only an operation the type implements.
   const GLTANG_Continuation * continuations;  ///< The table ::gltang_call_guest names an index of; copied. Needed when `resumable_ops` is not 0.
   size_t continuation_count;                  ///< Entries of `continuations`, at most ::GLTANG_CONTINUATIONS_MAX.
-  // Added after story 9 (the collector model); a descriptor sized without them is a reference type with strong slots and no finalizer.
-  uint32_t copy_semantics;                    ///< A ::GLTANG_CopySemantics: ::GLTANG_COPY_REFERENCE (the default) or ::GLTANG_COPY_VALUE. A fixed width, not the enum, so that its size is the same whatever the host's compiler makes of an enum.
   GLTANG_TypeCopyFn copy;                     ///< A value type's copy; NULL for the default copy. Refused on a reference type.
-  GLTANG_TypeFinalizeFn finalizer;            ///< Run once per instance when it dies; NULL for none. A value type with one must have `copy`.
-  const uint32_t * weak_slots;                ///< The slot indices that are weak, each below `slot_count`, none twice; copied. NULL for none.
-  size_t weak_slot_count;                     ///< Entries of `weak_slots`.
-  // Added after story 9 (snapshots and the debugger, story 8); a descriptor sized without them has no hooks.
-  GLTANG_TypeSnapshotFn snapshot;             ///< Writes the raw bytes into a snapshot; with `restore` or neither. A type with raw bytes and none refuses a snapshot.
-  GLTANG_TypeRestoreFn restore;               ///< Rebuilds them; with `snapshot` or neither.
   GLTANG_TypeInspectFn inspect;               ///< The debugger's text for an instance; NULL to show its slots.
-} GLTANG_TypeDescriptor;
+} GLTANG_TypeTable;
 
-/** @brief The smallest `size` a descriptor may state: every member of this first version. */
-#define GLTANG_TYPE_DESCRIPTOR_MIN_SIZE \
-  (offsetof(GLTANG_TypeDescriptor, slice) + sizeof(GLTANG_TypeSliceFn))
+/** @brief The smallest `size` a table may state: every operator through `slice`. */
+#define GLTANG_TYPE_TABLE_MIN_SIZE \
+  (offsetof(GLTANG_TypeTable, slice) + sizeof(GLTANG_TypeSliceFn))
 
 /**
- * @brief An initialiser that sets `size` and zeroes the rest:
- *   `GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;`
+ * @brief What a type is: runtime-core's engine-neutral header, then this
+ *   engine's operation table (type.h, "The descriptor").
+ *
+ * The header's members are runtime-core's (`GRCORE_HostType`): `size`, `name`
+ * (1 to ::GLTANG_TYPE_NAME_MAX of `[A-Za-z0-9_]`, not starting with a digit),
+ * `version`, `slot_count` (at most ::GLTANG_TYPE_SLOTS_MAX), `byte_count` (at
+ * most ::GLTANG_TYPE_BYTES_MAX), `flags` (`GRCORE_HOST_TYPE_THREAD_SAFE`:
+ * its operations and `user` may be used from several threads at once;
+ * `GRCORE_HOST_TYPE_VALUE`: value semantics), `user` (given to every
+ * operation; immutable once attached, or synchronised by the host),
+ * `finalizer`, `encode` and `decode` (with each other or neither), and
+ * `weak_slots` with `weak_slot_count` (the weak slot indices, strictly
+ * increasing, each below `slot_count`). The registry copies all of it, the
+ * name and the list of weak slots included.
+ */
+typedef struct GLTANG_TypeDescriptor {
+  GRCORE_HostType header;        ///< What the type is, for every engine.
+  GLTANG_TypeTable table;        ///< What it does here: `header.size` bytes past the header.
+} GLTANG_TypeDescriptor;
+
+/**
+ * @brief An initialiser of a table that sets `size` and zeroes the rest.
  *
  * Every member is listed, by position, because the shorter forms are refused by
  * a host built with `-Wextra -Werror`: `{sizeof(...)}` and C++20's
  * `{.size = ...}` both draw `-Wmissing-field-initializers` from g++ (C accepts
  * the designated form, C++17 has none). A member added later is added here too.
  */
-#define GLTANG_TYPE_DESCRIPTOR_INIT {sizeof(GLTANG_TypeDescriptor), NULL, 0, 0, 0, false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0u, NULL, 0u, GLTANG_COPY_REFERENCE, NULL, NULL, NULL, 0u, NULL, NULL, NULL}
+#define GLTANG_TYPE_TABLE_INIT {sizeof(GLTANG_TypeTable), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0u, NULL, 0u, NULL, NULL}
 
 /**
- * @brief Creates an empty registry with a reference count of one.
+ * @brief An initialiser that sets both sizes and zeroes the rest:
+ *   `GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;`, then set
+ *   `d.header.name`, `d.header.version` and what else the type uses.
+ */
+#define GLTANG_TYPE_DESCRIPTOR_INIT {GRCORE_HOST_TYPE_INIT(NULL, 0u), GLTANG_TYPE_TABLE_INIT}
+
+/**
+ * @brief Creates an empty registry, generation 1, with a reference count of one.
  *
  * @param out_registry Receives it. Written only on success.
  * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for NULL; ::GLTANG_ERR_OOM.
  */
 GLTANG_API GLTANG_Result gltang_type_registry_create(
     GLTANG_TypeRegistry ** out_registry);
+
+/**
+ * @brief Creates the registry that replaces `registry`: the same id, the next
+ *   generation, empty and unsealed, with a reference count of one.
+ *
+ * `registry` is unchanged and stays valid for whoever holds it. The new one's
+ * types are new types (::gltang_type_same tells them from the old ones'), and
+ * it is bound to no context.
+ *
+ * @param registry The registry it replaces, sealed or not.
+ * @param out_registry Receives the replacement. Written only on success.
+ * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for NULL or a generation at its
+ *   maximum; ::GLTANG_ERR_OOM.
+ */
+GLTANG_API GLTANG_Result gltang_type_registry_next_generation(
+    const GLTANG_TypeRegistry * registry, GLTANG_TypeRegistry ** out_registry);
 
 /** @brief Adds a reference. Safe from any thread. NULL is a no-op. */
 GLTANG_API GLTANG_TypeRegistry * gltang_type_registry_retain(
@@ -742,12 +730,15 @@ GLTANG_API void gltang_type_registry_release(GLTANG_TypeRegistry * registry);
  * @param out_type Receives the type, valid while the registry lives; may be
  *   NULL. Written only on success.
  * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for a NULL argument, a sealed
- *   registry, a `size` below ::GLTANG_TYPE_DESCRIPTOR_MIN_SIZE, a name that is
- *   not 1 to ::GLTANG_TYPE_NAME_MAX identifier characters, a slot or byte count past its maximum,
- *   a name and version the registry already holds, a `resumable_ops` that names `truthy` or
- *   `copy`, a `copy_semantics` that is neither reference nor value, a `copy` on a reference type, a value type
- *   with a `finalizer` and no `copy`, or a weak slot index that is past `slot_count` or listed
- *   twice (or a `weak_slot_count` with no list); ::GLTANG_ERR_OOM.
+ *   registry, a header runtime-core's `grcore_host_type_check` refuses (its
+ *   size, a name that is not 1 to ::GLTANG_TYPE_NAME_MAX identifier characters,
+ *   a slot or byte count past its maximum, a flag it does not know, one of
+ *   `encode` and `decode` without the other, a weak slot list that is not
+ *   strictly increasing or names an index past `slot_count`), a table `size`
+ *   below ::GLTANG_TYPE_TABLE_MIN_SIZE, a name and version the registry already
+ *   holds, a `resumable_ops` that names `truthy` or `copy`, a `copy` on a
+ *   reference type, a value type with a `finalizer` and no `copy`, or a
+ *   `finalizer` on a type with no raw bytes; ::GLTANG_ERR_OOM.
  */
 GLTANG_API GLTANG_Result gltang_type_registry_add(
     GLTANG_TypeRegistry * registry, const GLTANG_TypeDescriptor * descriptor,
@@ -787,8 +778,11 @@ GLTANG_API GLTANG_Result gltang_type_registry_add_attribute(
 /** @brief Whether the registry is sealed (it has been attached). */
 GLTANG_API bool gltang_type_registry_sealed(const GLTANG_TypeRegistry * registry);
 
-/** @brief The registry's id: unique in the process, never reused, never 0. 0 for NULL. */
+/** @brief The registry's id: unique in the process, never reused, never 0; kept by its next generation. 0 for NULL. */
 GLTANG_API uint64_t gltang_type_registry_id(const GLTANG_TypeRegistry * registry);
+
+/** @brief The registry's generation: 1 for a new registry, one more for each ::gltang_type_registry_next_generation. 0 for NULL. */
+GLTANG_API uint64_t gltang_type_registry_generation(const GLTANG_TypeRegistry * registry);
 
 /** @brief How many types the registry holds. */
 GLTANG_API size_t gltang_type_registry_count(const GLTANG_TypeRegistry * registry);
@@ -818,19 +812,22 @@ GLTANG_API uint32_t gltang_type_slot_count(const GLTANG_Type * type);
 GLTANG_API uint32_t gltang_type_byte_count(const GLTANG_Type * type);
 
 /**
- * @brief The type's table hash: a function of its name, version, slot count,
- *   byte count, `thread_safe` and the set of operations it implements and, when it
- *   declares any, its resumable mask, and the count, index and name of each
- *   continuation, and, when it declares value semantics, a finalizer or a weak slot, each of
- *   those (the weak slots as their indices in increasing order). Never of an address, so the
- *   same descriptor gives the same hash in every process; a descriptor that declares no guest
- *   calls and none of the collector's members hashes as it always did.
+ * @brief The type's table hash: runtime-core's `grcore_host_type_hash` of its
+ *   header and the operations it implements (each by its ::GLTANG_TypeOp),
+ *   which covers its name, version, slot and byte counts, thread safety, copy
+ *   semantics and weak slots; and, when it declares any, its resumable mask
+ *   and the count, index and name of each continuation; and, when it declares
+ *   any, whether it has a finalizer, snapshot hooks and a debugger view. Never
+ *   of an address, so the same descriptor gives the same hash in every
+ *   process; a descriptor that declares none of the engine's own members
+ *   hashes as runtime-core's hash of its header does.
  */
 GLTANG_API uint64_t gltang_type_table_hash(const GLTANG_Type * type);
 
 /**
- * @brief Whether two types are the same type: the same registry id, name and
- *   version. Two NULLs are the same; NULL and a type are not.
+ * @brief Whether two types are the same type: the same registry id, registry
+ *   generation, name and version. Two NULLs are the same; NULL and a type are
+ *   not.
  */
 GLTANG_API bool gltang_type_same(const GLTANG_Type * a, const GLTANG_Type * b);
 
@@ -844,16 +841,19 @@ typedef struct GLTANG_Execution GLTANG_Execution;
  * The registry is sealed (it refuses ::gltang_type_registry_add from now on)
  * and retained until the execution is destroyed. An execution may attach
  * several; attaching one twice is a no-op. A registry that holds a type that
- * is not `thread_safe` is bound to the context of the first execution it is
+ * is not thread-safe is bound to the context of the first execution it is
  * attached to, and attaching it to an execution of another context is
- * refused. Two registries that hold the same name and version with different
- * table hashes cannot both be attached to one execution.
+ * refused. Two registries that hold the same name and version cannot both be
+ * attached to one execution, whatever their table hashes: the execution's
+ * heap knows a type by its name and version (runtime-heap's
+ * `grheap_host_type_register`), and so does a snapshot. Attaching registers
+ * the registry's types with the heap, which keeps them while it lives.
  *
  * @param execution The execution.
  * @param registry The registry.
  * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for a NULL argument, an execution
- *   that has started, a call from inside a host function, a registry bound to another context, or a name and
- *   version that clash with a registry already attached, or a built-in kind's
+ *   that has started, a call from inside a host function, a registry bound to another context, a name and
+ *   version a registry already attached holds, or a built-in kind's
  *   attribute an attached registry already holds; ::GLTANG_ERR_OOM.
  */
 GLTANG_API GLTANG_Result gltang_execution_attach_types(
@@ -866,8 +866,8 @@ GLTANG_API GLTANG_Result gltang_execution_attach_types(
  * A callback that makes an instance of a type it did not register itself (a
  * module that supplies types by name, for example) finds the type here rather
  * than through state of its own. Attaching refuses two types of one name and
- * version that differ, so the answer does not depend on the order registries
- * were attached in. The answer stays valid while the execution lives, since an
+ * version, so the answer does not depend on the order registries were
+ * attached in. The answer stays valid while the execution lives, since an
  * attached registry is retained until then.
  *
  * @no_gc
@@ -885,7 +885,8 @@ GLTANG_API const GLTANG_Type * gltang_call_find_type(
  *   execution refuse, or NULL.
  *
  * A take is refused with ::GLTANG_ERR_UNSUPPORTED by an instance whose type has
- * raw bytes and no `snapshot`, or whose `snapshot` answered false, and this
+ * raw bytes and no `encode`, or whose `encode` answered anything but
+ * `GRCORE_OK`, and this
  * names the type of the first such instance the take met. A later take or
  * restore that is not refused for a type clears it. A restore cannot name a
  * type of the destination it did not find: ::gltang_snapshot_refused_type_name
@@ -901,8 +902,8 @@ GLTANG_API const GLTANG_Type * gltang_snapshot_refused_type(
  *
  * A restore is refused with ::GLTANG_ERR_INVALID by an instance of a type that
  * no attached registry of the destination has by that name and version, that
- * one has with another table hash or another slot or byte count, or whose
- * `restore` answered false. The text is the engine's, valid until the next take
+ * one has with another table hash, or whose `decode` answered anything but
+ * `GRCORE_OK`. The text is the engine's, valid until the next take
  * or restore of the execution, or its destruction.
  *
  * @param execution The execution.

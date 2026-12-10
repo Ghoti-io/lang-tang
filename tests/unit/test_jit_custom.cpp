@@ -396,45 +396,45 @@ Num::Num() {
   EXPECT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
   static const GLTANG_Continuation continuations[3] = {{"answered", answered}, {"answered_truth", answered_truth}, {"mapped", mapped}};
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "num";
-  d.byte_count = sizeof(NumBytes);
-  d.slot_count = 1;
-  d.thread_safe = true;
-  d.user = this;
-  d.add = num_arith<'+'>;
-  d.subtract = num_arith<'-'>;
-  d.multiply = num_arith<'*'>;
-  d.divide = num_arith<'/'>;
-  d.modulo = num_arith<'%'>;
-  d.negate = num_negate;
-  d.less = num_compare<'<'>;
-  d.less_equal = num_compare<'l'>;
-  d.greater = num_compare<'>'>;
-  d.greater_equal = num_compare<'g'>;
-  d.equal = num_compare<'='>;
-  d.not_equal = num_compare<'!'>;
-  d.cast = num_cast;
-  d.truthy = num_truthy;
-  d.to_string = num_to_string;
-  d.attribute_get = num_attr_get;
-  d.attribute_set = num_attr_set;
-  d.index_get = num_index_get;
-  d.index_set = num_index_set;
-  d.call = num_call;
-  d.iterator_begin = num_iter_begin;
-  d.iterator_next = num_iter_next;
+  d.header.name = "num";
+  d.header.byte_count = sizeof(NumBytes);
+  d.header.slot_count = 1;
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  d.header.user = this;
+  d.table.add = num_arith<'+'>;
+  d.table.subtract = num_arith<'-'>;
+  d.table.multiply = num_arith<'*'>;
+  d.table.divide = num_arith<'/'>;
+  d.table.modulo = num_arith<'%'>;
+  d.table.negate = num_negate;
+  d.table.less = num_compare<'<'>;
+  d.table.less_equal = num_compare<'l'>;
+  d.table.greater = num_compare<'>'>;
+  d.table.greater_equal = num_compare<'g'>;
+  d.table.equal = num_compare<'='>;
+  d.table.not_equal = num_compare<'!'>;
+  d.table.cast = num_cast;
+  d.table.truthy = num_truthy;
+  d.table.to_string = num_to_string;
+  d.table.attribute_get = num_attr_get;
+  d.table.attribute_set = num_attr_set;
+  d.table.index_get = num_index_get;
+  d.table.index_set = num_index_set;
+  d.table.call = num_call;
+  d.table.iterator_begin = num_iter_begin;
+  d.table.iterator_next = num_iter_next;
   for (GLTANG_TypeOp op : {GLTANG_TYPE_OP_ADD, GLTANG_TYPE_OP_SUBTRACT, GLTANG_TYPE_OP_MULTIPLY, GLTANG_TYPE_OP_DIVIDE, GLTANG_TYPE_OP_MODULO,
            GLTANG_TYPE_OP_NEGATE, GLTANG_TYPE_OP_LESS, GLTANG_TYPE_OP_LESS_EQUAL, GLTANG_TYPE_OP_GREATER, GLTANG_TYPE_OP_GREATER_EQUAL,
            GLTANG_TYPE_OP_EQUAL, GLTANG_TYPE_OP_NOT_EQUAL, GLTANG_TYPE_OP_CAST, GLTANG_TYPE_OP_ATTRIBUTE_GET, GLTANG_TYPE_OP_ATTRIBUTE_SET,
            GLTANG_TYPE_OP_INDEX_GET, GLTANG_TYPE_OP_INDEX_SET, GLTANG_TYPE_OP_CALL, GLTANG_TYPE_OP_ITERATOR_NEXT}) {
-    d.resumable_ops |= 1u << op;
+    d.table.resumable_ops |= 1u << op;
   }
-  d.continuations = continuations;
-  d.continuation_count = 3;
+  d.table.continuations = continuations;
+  d.table.continuation_count = 3;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &num), GLTANG_OK);
   GLTANG_TypeDescriptor e = GLTANG_TYPE_DESCRIPTOR_INIT;
-  e.name = "inert";
-  e.thread_safe = true;
+  e.header.name = "inert";
+  e.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
   EXPECT_EQ(gltang_type_registry_add(registry, &e, &inert), GLTANG_OK);
 }
 

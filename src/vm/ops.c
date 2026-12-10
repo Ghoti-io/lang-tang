@@ -519,7 +519,7 @@ GLTANG_Value gltang_vm_op_custom_cast(GLTANG_Execution * exec, GLTANG_Value v, G
     case GLTANG_CAST_TYPE_BOOLEAN: target = GLTANG_CAST_TARGET_BOOL; break;
     case GLTANG_CAST_TYPE_STRING: target = GLTANG_CAST_TARGET_STRING; break;
   }
-  if (type == GLTANG_CAST_TYPE_BOOLEAN && (gltang_vm_custom(v)->flags & GLTANG_CUSTOM_FLAG_ERROR)) {
+  if (type == GLTANG_CAST_TYPE_BOOLEAN && (gltang_vm_custom(v)->engine_flags & GLTANG_CUSTOM_FLAG_ERROR)) {
     // An instance that stands for an error is false, and its type is not asked, as for `if (v)`.
     return GLTANG_V_FALSE;
   }

@@ -607,10 +607,10 @@ GLTANG_API GLTANG_Result gltang_handle_custom_slot_get(GLTANG_NativeCall * call,
  *   instance of a value type, is copied, as every store of one into another
  *   value is.
  *
- * A weak slot stores `value` itself (null empties it) and makes the small
- * object that holds it at its first non-null store. It accepts only null, a
- * boolean, a function and the values stored by reference (a string, a library,
- * a native or template, a random generator, an instance of a reference type).
+ * A weak slot stores `value` itself (null empties it), in the instance, so the
+ * store allocates nothing. It accepts only null, a boolean, a function and the
+ * values stored by reference (a string, a library, a native or template, a
+ * random generator, an instance of a reference type).
  *
  * @may_gc
  * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for a handle that is not valid or

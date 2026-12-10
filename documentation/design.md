@@ -1048,42 +1048,73 @@ calls this kind added (`gltang_execution_attach_types`,
 `gltang_snapshot_refused_type`) so that none of it is in the `free`
 `execution.h`, and the custom-value calls of `handle.h`.
 
-**One kind, two heap types.** An instance is one object of the engine's heap type
-`lang-tang custom` (or of its twin `lang-tang custom final`, for a type with a
-finalizer: the collector model, below): its kind, the number of slots, a pointer to its type, the
-slots, then the raw bytes, zero-filled when it is made. The trace reads the slot
-count from the object's own header, not from the type, so the collector never
-follows a host pointer to trace an object (and an execution destroyed while its
-heap still holds instances leaves nothing the trace needs). No module writes a
-trace function (AD-11). Every slot store is `grheap_store_word` (the handle API's
+**One kind, one heap type per host type.** An instance is one runtime-heap host
+instance (`GRHEAP_HostInstance`, runtime-heap's `host.h`): a header holding the
+engine's kind word and flags, the slot and weak counts and a pointer to the type's
+runtime-core header, then the slots (the strong ones first and the weak ones after
+them, as runtime-core's `grcore_host_type_slot_place` places them), then the raw
+bytes, zero-filled when it is made. Each host type is registered with the
+execution's heap, when its registry is attached, as a heap type of its own made
+by `GRHEAP_HOST_INSTANCE_TYPE`, named `lang-tang host <table hash> <version>
+<name>`, so the heap's trace, destroy hook, weak range and image hook are
+runtime-heap's and the engine writes none of them. The trace reads the counts
+from the object's own header, not from the type, so the collector never follows a
+host pointer to trace an object, traces every value slot and never reads a raw
+byte. No module writes a trace function (AD-11). Every slot store is `grheap_store_word` (the handle API's
 `gltang_handle_custom_slot_set`, which copies a container first, as every store of
 one does); raw bytes are copied in and out by offset and length and are never
 traced. An instance of a reference type (the default) is passed by reference, as a
 function is: `deep_copy` returns it as it is, so `[m, m]` holds one object twice. An
 instance of a value type is copied where a container is (the collector model, below).
 
-**The descriptor and the registry.** `GLTANG_TypeDescriptor` is size-prefixed: a
-registry reads the members its own header knows, as far as the host's `size`
-covers them, and copies them, so the host's struct and name need not live. A
+**The descriptor and the registry.** `GLTANG_TypeDescriptor` is runtime-core's
+host-type header (`GRCORE_HostType`, `b/hosttype.h`: size, name, version, slot and
+byte counts, the thread-safe and value flags, `user`, the finalizer, the image
+codec and the weak slot list) followed by lang-tang's operation table
+(`GLTANG_TypeTable`), which is found `header.size` bytes past the header
+(`grcore_host_type_table`). Both are size-prefixed: a registry checks the header
+with `grcore_host_type_check`, reads the members each part's own header knows as
+far as its `size` covers them, and copies them, so the host's struct and name need
+not live. The header is the one every engine of the suite reads; lang-tang adds
+only the table, and refuses a finalizer on a type with no raw bytes (a finalizer
+is given the bytes, so a type without them has nothing to release). A
 registry is created by the host in the process allocator, holds each type in a
 block of its own (a type's address never changes while the registry lives), and
 is **sealed** by the first `gltang_execution_attach_types`, after which `add`
 refuses and nothing in it is written but its reference count and, once, its
-binding. A registry that holds a type that is not `thread_safe` is **bound** to
+binding. A registry that holds a type without the thread-safe flag is **bound** to
 the first context that attaches it. The context is named by a serial the
 execution takes at its first attach (a context holds one execution, so the
 serial names the context), because an address does not name one: the tests ran
 three contexts in a row at the same address before the binding used the serial.
-Two registries that declare one name and version with two table hashes cannot be
-attached to one execution.
+Two registries that declare one name and version cannot be attached to one
+execution, whatever their tables: the heap registers a host type by name and
+version, so the second would be a type the heap cannot tell from the first. (Two
+registries that declared one table could be attached together before the header
+move; nothing in the suite relied on it.)
 
-**Identity** is (registry id, name, version), the id a process-wide counter that
-never goes back. `gltang_type_same` compares the tuple, never the address; the
-table hash covers the name, version, counts, `thread_safe` and the set of
-operations implemented, never an address or a function. The registry
-generation of AD-29's tuple is not built: a registry is immutable once sealed,
-so it has one generation, and the generation joins the tuple when a registry
-can be replaced (module identity, stories 11 and 12).
+**Identity** is AD-29's tuple (registry id, registry generation, name, version),
+the id a process-wide counter that never goes back. A registry is immutable once
+sealed, so a replacement is a new registry: `gltang_type_registry_next_generation`
+makes one with the same id and the next generation, empty and unsealed, and its
+types are new types. `gltang_type_same` compares the tuple, never the address.
+The table hash is runtime-core's `grcore_host_type_hash` over the header's
+metadata (name, version, counts, flags, weak slots) and the ids of the operations
+implemented; lang-tang folds in its guest-call declarations, and whether a
+finalizer, the image codec and a debugger view are there, only when a type
+declares them. It never covers an address or a function.
+
+**The header move.** The descriptor became runtime-core's header and lang-tang's
+table, instances became runtime-heap host instances, the registry gained its
+generation and weak slots became words of the instance in one change, built and
+tested against runtime-core `e557cbc` and runtime-heap `439788e` (it needs
+runtime-core's `b/hosttype.h` and runtime-heap's `host.h`). What a host writes
+changed with it: the members it sets are `header.name`, `header.slot_count` and the
+rest of runtime-core's header, and `table.add` and the rest of the operations; the
+flags replace `thread_safe` and `copy_semantics`; the finalizer and the image
+codec take the header (`type->user` is the old `user` argument); and the writer and
+reader of the old snapshot hooks are gone. The engine's behaviour for a template
+is unchanged.
 
 **The dispatch.** Every operation that switches on kind falls through, for a
 custom operand, to `custom.c`. The test for a custom operand is placed only on
@@ -1429,34 +1460,31 @@ object that is read without being set must go in that part (a static assertion b
 ### The collector model for host types
 
 What a host-defined type may keep beside its strong slots and raw bytes, and how the collector sees each
-(ledger D-043, D-044). The public surface is the end of `GLTANG_TypeDescriptor` (`copy_semantics`, `copy`,
-`finalizer`, `weak_slots`, `weak_slot_count`, in that order, so a descriptor sized before them is a reference
-type with strong slots and no finalizer) and five calls of `handle.h` (`gltang_handle_custom_slot_cleared`,
-`_bytes`, `_id`, `_identity_hash`, `_from_id`). A descriptor that declares none of them registers, allocates,
-traces, sweeps and hashes exactly as before; each one it declares enters the table hash.
+(ledger D-043, D-044). The public surface is in runtime-core's header (the `VALUE` flag, `finalizer`,
+`weak_slots`, `weak_slot_count`), the table's `copy`, and five calls of `handle.h`
+(`gltang_handle_custom_slot_cleared`, `_bytes`, `_id`, `_identity_hash`, `_from_id`). A descriptor that declares
+none of them is a reference type with strong slots and no finalizer; each one it declares enters the table hash.
 
-**Weak slots are cells.** runtime-heap's weak mechanism is one weak cell per heap type, at a fixed payload offset,
-and every instance shares one heap type with a per-type slot count, so a weak slot cannot be a slot of the
-instance. It holds a strong reference to a separate object of the heap type `lang-tang weak cell` (kind
-`GLTANG_OBJ_WEAK`, never a language value: `gltang_vm_kind` answers null for it), whose one word is the type's
-weak cell, `encoded` (an immediate is left alone and never cleared) and with no `cleared` callback. The instance's
-trace is unchanged: it reports the slot, which keeps the cell alive, and never the cell's target; the collector
-clears the target after marking and before the sweep, and a pinned or conservatively found target stays. The
-cell is made at the first non-null store (a GC point: the value is held across the allocation, and the instance
-is read again from its handle after it), written through `grheap_store_word`, and carries a `had_target` flag, so
-`gltang_handle_custom_slot_cleared` answers true only for a cell that had a heap object and lost it (never set,
-emptied with null, or holding an immediate is not cleared). The same `slot_get` and `slot_set` read and write
-both kinds of slot. A weak slot takes null, a boolean, a function, and the values stored by reference (a string,
-a library, a native or template, a generator, an instance of a reference type); a number, an array, a map, an
-error and an instance of a value type are refused with `GLTANG_ERR_INVALID` and nothing changed, because each is
-copied (or boxed by accident of size) when it is stored, so what the slot held would be a value nothing else
-holds. No host code runs when a cell clears: `cleared` is called with the heap busy and may not allocate, so the
-host polls (`slot_cleared`, or a null `slot_get`). The price is one allocation per weak slot, at its first store,
-and a cell for as long as its instance lives. A collection's weak pass costs nothing while no cell exists.
+**Weak slots are words of the instance.** runtime-heap's weak range (`GRHEAP_WEAK_RANGE`, the instance's own
+weak count) makes the last `weak_count` slots of a host instance weak: the trace reports the strong slots only, and
+the collector clears a weak slot whose target died after marking and before the sweep, while a pinned or
+conservatively found target stays. The range is `encoded` (an immediate is left alone and never cleared) and has a
+`cleared` hook, which stores the engine's cleared mark (`GLTANG_V_WEAK_CLEARED`, an immediate no Tang value has)
+into the slot it cleared, so `gltang_handle_custom_slot_cleared` answers true only for a slot that held a heap
+object and lost it (never set, emptied with null, or holding an immediate is not cleared), and a read answers null
+for the mark. A slot is read through `grheap_weak_read_word` and written through `grheap_store_word`, so the heap's
+weak poison (a collection that poisons each cleared slot, to catch a read that skipped the heap) is honoured.
+The same `slot_get` and `slot_set` read and write both kinds of slot. A weak slot takes null, a boolean, a
+function, and the values stored by reference (a string, a library, a native or template, a generator, an instance
+of a reference type); a number, an array, a map, an error and an instance of a value type are refused with
+`GLTANG_ERR_INVALID` and nothing changed, because each is copied (or boxed by accident of size) when it is stored,
+so what the slot held would be a value nothing else holds. No host code runs when a slot clears: `cleared` is
+called with the heap busy and may not allocate, so the host polls (`slot_cleared`, or a null `slot_get`). A store
+allocates nothing. Until the header move a weak slot was a strong reference to a separate one-word weak cell,
+made at the first store, because a heap type then had one weak word at a fixed offset.
 
-**A cell and an image.** An image carries weak cells as the heap's weak objects they are: a cell's target is
-kept only where something else reaches it, and the restore registers the cell again, so a weak slot reads the
-same object, or null, on both sides. A cell whose instance nothing reaches is not in the image.
+**A weak slot and an image.** An image carries a weak slot's target only where something else reaches it, as a
+collection would; one it leaves out reads null after the restore and is not reported cleared.
 
 **The bytes in place, and the pin.** Every operand of an operation (and every argument of a native) is pinned for
 the call by the conservative segment of the bracket's activation record, which names the copies of the operands
@@ -1468,13 +1496,14 @@ and letting them go reads only its own), and unpinned when the callback's scope 
 callback that returns `GLTANG_OP_PENDING` does. A scope close with no pin in the execution pays one load and test. A pin the heap refuses (the object's pin count is full, or the
 table's memory) is `GLTANG_ERR_LIMIT`. The bytes are plain data, written through the pointer with no barrier.
 
-**Finalizers, and the registry they keep.** `finalizer(user, bytes, byte_count)` runs from the heap's `destroy`
+**Finalizers, and the registry they keep.** `finalizer(type, bytes, byte_count)`, given the type's header as the
+host declared it (its `user` included) and the instance's raw bytes, never the instance, runs from the heap's `destroy`
 hook: once per instance, when a collection finds it unreachable or when the context is destroyed, and never for
 the old copy of an object the moving collector relocated (relocation frees the old cell without its hook). It gets
 no call object, may free host memory, and must not allocate in the heap, touch another object, call the engine or
-run guest code; it sees whatever the bytes hold, all zeros included. An instance of a type with a finalizer has
-the heap type `lang-tang custom final` (the same layout, trace and image hook, and `destroy` =
-`gltang_vm_custom_destroy`), chosen when it is made, so an instance of a type with none has no hook to run. The
+run guest code; it sees whatever the bytes hold, all zeros included. runtime-heap's destroy hook detaches the
+instance (clears its type and slots) before it calls the finalizer, so nothing the finalizer is given leads back
+into the heap. An instance of a type with none has no hook to run. The
 teardown order is what makes this need care: the context destroys its keys in reverse order of registration, so
 the execution's key (`release_parts`, which releases the attached registries) runs before the heap's destructor
 runs the hooks. A finalizable instance therefore takes a reference to its registry when it is made (one atomic
@@ -1482,12 +1511,17 @@ increment) and the hook lets it go after the finalizer (a decrement, which can f
 process allocator it was made with, never a context's). The registry, its descriptors, `user` and whatever the
 host keeps alive with them outlive every instance that needs them, including after the host let its own
 reference go, and the execution need not force a collection at teardown (which could not reach a pinned or
-conservatively found object anyway). A collection forgets an instance's stable ID before the hook runs, so a host
+conservatively found object anyway). The heap holds each attached type's heap
+type until it is destroyed, which can be after the registry's last instance has gone, so the execution keeps a
+reference to every registry it registered with the heap and lets them go when its key is destroyed; the context's
+keys destroyed between the heap's and the execution's could still reach a type whose registry is gone, a window
+runtime-core's type registry (its pins are released after every slot destructor) closes when lang-tang
+moves onto it. A collection forgets an instance's stable ID before the hook runs, so a host
 that keys its own table by ID writes the ID into the bytes when it asks for it. The alternative, copying the
 finalizer and `user` into each instance (16 bytes) and requiring the host to keep its module loaded, was not
 taken.
 
-**Value semantics.** `GLTANG_COPY_VALUE` makes an instance a value: `gltang_vm_is_copied` (an array, a map, or an
+**Value semantics.** runtime-core's `GRCORE_HOST_TYPE_VALUE` flag makes an instance a value: `gltang_vm_is_copied` (an array, a map, or an
 instance whose header has the value flag, set when it is made from the type, so the predicate reads no type) is
 asked at every site that copies what it stores: the interpreter's `ADOPT`, the compiled `ADOPT` (its inline kind
 test adds the instance and the flag, and calls the same helper), the recursion of the deep copy into elements and
@@ -1497,8 +1531,8 @@ map's structure is meant. The copy is the type's `copy` operation when it answer
 bracket, entered directly rather than through the replay machinery, since a copy can run inside an instruction
 that is running again to continue a pending record whose step it is not; it cannot ask for a guest call, and an
 answer that is not a new instance of the type is `Host function failed`), and otherwise the default: a new
-instance, each strong slot copied as a stored value is, each weak slot given a new cell with the same target and
-flag, the bytes and the error mark copied exactly. It shares the container copy's depth limit and pacing, and is
+instance, each strong slot copied as a stored value is, each weak slot given the same target (or the cleared
+mark), the bytes and the error mark copied exactly. It shares the container copy's depth limit and pacing, and is
 a GC point. A copy that fails with an error of its own (the type's `copy` answered one, or no copy; the depth limit)
 is the store's value in Tang, as a failed container copy is; through the handle API nothing is stored, the error
 becomes the callback's answer and the call answers `GLTANG_ERR_LIMIT` (which also changed, for the better, what a
@@ -1524,8 +1558,7 @@ instruction runs again, which must be none).
 with the kind word checked, refusing an ID never issued, one whose object died, and one of an object that is not
 an instance. Audit of addresses kept across a collection point: nothing in the engine holds an instance's address
 past a GC point. The bracket's operand copies are pinned by its segment; `invoke`'s callers read their operands
-again from the temporaries after each call; the copy paths hold source and copy on the temporaries; the weak
-cell's maker holds the target there; the pin list holds addresses that cannot move while pinned. The identity of
+again from the temporaries after each call; the copy paths hold source and copy on the temporaries; the pin list holds addresses that cannot move while pinned. The identity of
 two live values in `==` (story 5's pointer comparison) stays, since both are traced and compared at one moment.
 
 **Measured.** On a 16-thread x86-64 build host (GCC 16.2.0, the bench pinned to one core), against the commit
@@ -1540,7 +1573,8 @@ none (+3%); a weak slot set and read 223 us (two native calls an iteration, no a
 value-type instance stored into an array literal 296 us interpreted and 326 compiled (the compiled run includes
 compiling the loop, and reaches the copy through a native call); an ID asked for and looked up 135 us; twenty
 collections of a heap holding 1,000 instances with a weak slot set 879 us, against 386 for the same instances with
-none (the weak pass is about 25 ns a cell).
+none (the weak pass is about 25 ns a cell). These figures are from before the header move, when a weak slot was a
+cell; they have not been measured again.
 
 ### The seed sequence and the generator per context
 
@@ -4692,22 +4726,23 @@ refuses the restore with the destination exactly as it was, and a test runs that
 destination's own program afterwards to show it.
 
 **Host-defined types in an image** (story 8). An instance is written by its type's name, version and
-operation-table hash, its slot and byte counts, and then the bytes its type's `snapshot` wrote (length first);
-its slots are values the image carries like any other. The take also clears the type pointer and the raw bytes
-of the payload it writes, so no host pointer is in an image. Only the type knows what its raw bytes name (a
-host pointer, a file, a lock), so a type with raw bytes and no `snapshot` refuses the take, as does a `snapshot`
-that answers false; a type with no raw bytes needs no hook. A type declares `snapshot` and `restore` together.
-The restore looks the name and version up among the destination's attached registries (attaching refuses a
-clash, so there is at most one), requires the same table hash and layout and the same heap type (a type with a
-finalizer is made as the heap type that finalizes), and hands the bytes to the type's `restore`, which must read
-exactly what was written: one that answers false or leaves bytes unread refuses. Only then does the payload get
-its type, and an instance of a type with a finalizer its reference to its registry, so a refused restore leaves
-a payload the destroy hook skips: nothing is finalized that the destination never restored. A refusal names
-the type by name and version (`gltang_snapshot_refused_type_name`), at the take and at the restore, and by
-pointer at the take (`gltang_snapshot_refused_type`); the next take or restore forgets it. The table hash folds
-the hooks (and `inspect`) in only when a descriptor declares them, so a descriptor sized before this story
-hashes as it did. The hooks are given the type's `user` and the bytes; they run inside the heap's image and must
-not call back into the engine.
+heap type's name, which carries its operation-table hash, version and name; runtime-heap's host-instance image
+hook then writes its name, version, counts and weak list and the bytes the header's `encode` wrote, and clears
+the type pointer and the raw bytes of the copy, so no host pointer is in an image. Its slots are values the image
+carries like any other. Only the type knows what its raw bytes name (a host pointer, a file, a lock), so a type
+with raw bytes and no `encode` refuses the take, as does an `encode` that answers anything but `GRCORE_OK`; a type
+with no raw bytes needs no hook. A type declares `encode` and `decode` together. The restore resolves the heap
+type's name among the destination's attached registries (attaching refuses a second type of one name and version,
+so there is at most one), requires the same table hash, and runtime-heap's hook then requires the same counts,
+weak list and size, and hands the bytes to `decode`; one that answers anything but `GRCORE_OK` refuses. Only then
+does the instance get its type, and an instance of a type with a finalizer its reference to its registry, so a
+refused restore leaves an instance the destroy hook skips: nothing is finalized that the destination never
+restored. A refusal names the type by name and version (`gltang_snapshot_refused_type_name`), at the take and at
+the restore, and by pointer at the take (`gltang_snapshot_refused_type`); the next take or restore forgets it. The
+hooks are given the type's header and the bytes; they run inside the heap's image and must not call back into the
+engine. Until the header move the hooks were lang-tang's own `snapshot` and `restore`, given a writer and a reader
+(`gltang_snapshot_write`, `_read`, `_remaining`); runtime-core's codec replaced them and the three calls are
+gone.
 
 **The debugger.** An inspector reads values through the engine descriptor's `inspect` (`execution.c`), which
 renders into a buffer with the sink's `inspector` flag set. An instance shows as `Custom: name` followed by its
@@ -4719,7 +4754,7 @@ no `inspect` are not shown.
 **When a snapshot may be taken** (AD-20): by the owning thread, with the execution
 paused, or new and parked outside `run`, with no template call in flight, no host
 or native frame and no budget scope. The heap must hold no C root, handle, pin or
-weak cell and no root source may report a conservative range (runtime-heap refuses,
+and no root source may report a conservative range (runtime-heap refuses,
 and the take is `GLTANG_ERR_INVALID` with a named reason in that library's
 design). Reading a running or at-poll execution is never allowed, a finished or
 unwound one has nothing to resume and is refused too.
@@ -4799,9 +4834,9 @@ buffer that is not captured (the output-so-far test and the sweep fail).
 
 - No serialisation to bytes or to a file, and no snapshot that survives the process.
 - A snapshot is refused with a template call in flight, a finished execution, a
-  C root, a handle, a pin or a conservative range. A weak cell is carried: its
-  target is kept only if something else in the image reaches it, and is written
-  cleared otherwise.
+  C root, a handle, a pin or a conservative range. A host instance's weak slot is
+  carried: its target is kept only if something else in the image reaches it, and
+  is written cleared otherwise.
 - A template that has run must be reachable from the execution's layers (the
   libraries, the main program's, the built-ins); one reachable only from another
   template program's own libraries is refused. A native or a library the program

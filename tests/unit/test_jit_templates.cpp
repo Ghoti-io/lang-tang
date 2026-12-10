@@ -373,9 +373,9 @@ struct Boxes {
   Boxes() {
     EXPECT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
     GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "box";
-    d.slot_count = 1;
-    d.thread_safe = true;
+    d.header.name = "box";
+    d.header.slot_count = 1;
+    d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
     EXPECT_EQ(gltang_type_registry_add(registry, &d, &type), GLTANG_OK);
   }
   ~Boxes() { gltang_type_registry_release(registry); }

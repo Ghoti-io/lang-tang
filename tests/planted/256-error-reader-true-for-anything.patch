@@ -4,12 +4,12 @@
 #
 --- a/src/vm/handle.c
 +++ b/src/vm/handle.c
-@@ -779,7 +779,7 @@
+@@ -992,7 +992,7 @@
  
  bool gltang_handle_custom_is_error(const GLTANG_NativeCall * call, GLTANG_Handle handle) {
    const GLTANG_CustomObject * custom = custom_of(call, handle);
--  return custom && (custom->flags & GLTANG_CUSTOM_FLAG_ERROR) != 0;
-+  return !custom || (custom->flags & GLTANG_CUSTOM_FLAG_ERROR) != 0; /* planted */
+-  return custom && (custom->engine_flags & GLTANG_CUSTOM_FLAG_ERROR) != 0;
++  return !custom || (custom->engine_flags & GLTANG_CUSTOM_FLAG_ERROR) != 0; /* planted */
  }
  
  /* For the tests only; declared in vm/test_hooks.h. */

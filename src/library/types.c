@@ -59,7 +59,26 @@ GLTANG_Result gltang_type_registry_create(GLTANG_TypeRegistry ** out_registry) {
   atomic_init(&registry->sealed, false);
   atomic_init(&registry->bound, 0);
   registry->id = (uint64_t)atomic_fetch_add_explicit(&next_registry_id, 1, memory_order_relaxed);
+  registry->generation = 1;
   *out_registry = registry;
+  return GLTANG_OK;
+}
+
+GLTANG_Result gltang_type_registry_next_generation(const GLTANG_TypeRegistry * registry, GLTANG_TypeRegistry ** out_registry) {
+  if (!registry || !out_registry || registry->generation == UINT64_MAX) {
+    return GLTANG_ERR_INVALID;
+  }
+  GLTANG_TypeRegistry * next = gcu_calloc(1, sizeof(GLTANG_TypeRegistry));
+  if (!next) {
+    return GLTANG_ERR_OOM;
+  }
+  atomic_init(&next->references, 1);
+  atomic_init(&next->sealed, false);
+  atomic_init(&next->bound, 0);
+  // The same id: what identifies the registry across its replacements. The generation tells them apart.
+  next->id = registry->id;
+  next->generation = registry->generation + 1u;
+  *out_registry = next;
   return GLTANG_OK;
 }
 
@@ -83,6 +102,8 @@ void gltang_type_registry_release(GLTANG_TypeRegistry * registry) {
     for (size_t i = 0; i < registry->count; ++i) {
       gcu_free(registry->types[i]->continuations);
       gcu_free(registry->types[i]->weak);
+      gcu_free(registry->types[i]->weak_slots);
+      gcu_free(registry->types[i]->place);
       gcu_free(registry->types[i]);
     }
     gcu_free(registry->types);
@@ -98,6 +119,10 @@ bool gltang_type_registry_sealed(const GLTANG_TypeRegistry * registry) {
 
 uint64_t gltang_type_registry_id(const GLTANG_TypeRegistry * registry) {
   return registry ? registry->id : 0;
+}
+
+uint64_t gltang_type_registry_generation(const GLTANG_TypeRegistry * registry) {
+  return registry ? registry->generation : 0;
 }
 
 size_t gltang_type_registry_count(const GLTANG_TypeRegistry * registry) {
@@ -131,7 +156,7 @@ const GLTANG_Type * gltang_type_registry_find(const GLTANG_TypeRegistry * regist
   }
   for (size_t i = 0; i < registry->count; ++i) {
     const GLTANG_Type * t = registry->types[i];
-    if (t->descriptor.version == version && !strcmp(t->name, name)) {
+    if (t->header.version == version && !strcmp(t->name, name)) {
       return t;
     }
   }
@@ -157,45 +182,43 @@ static uint64_t fnv_u64(uint64_t hash, uint64_t value) {
   return fnv(hash, bytes, sizeof bytes);
 }
 
-/** The table hash: what the type declares, never an address (AD-29). */
-static uint64_t table_hash(const GLTANG_Type * t) {
-  uint64_t h = UINT64_C(0xcbf29ce484222325);
-  h = fnv(h, t->name, t->name_length);
-  h = fnv_u64(h, t->name_length);
-  h = fnv_u64(h, t->descriptor.version);
-  h = fnv_u64(h, t->descriptor.slot_count);
-  h = fnv_u64(h, t->descriptor.byte_count);
-  h = fnv_u64(h, t->descriptor.thread_safe ? 1u : 0u);
-  h = fnv_u64(h, t->operations);
+/**
+ * The table hash: what the type declares, never an address (AD-29). runtime-core's hash of the header and the
+ * operations implemented, each by its GLTANG_TypeOp, covers the declared metadata every engine shares (name, version,
+ * counts, thread safety, copy semantics, weak slots); this engine's own declarations are folded in after it, each run
+ * only when declared, so a type that declares none of them hashes as runtime-core's hash does.
+ */
+static bool table_hash(const GLTANG_Type * t, uint64_t * out) {
+  uint32_t ids[GLTANG_TYPE_OP_COUNT];
+  size_t count = 0;
+  for (uint32_t op = 0; op < (uint32_t)GLTANG_TYPE_OP_COUNT; ++op) {
+    if ((t->operations >> op) & 1u) {
+      ids[count++] = op;
+    }
+  }
+  uint64_t h = 0;
+  if (grcore_host_type_hash(&t->header, ids, count, &h) != GRCORE_OK) {
+    return false;
+  }
   if (t->resumable || t->continuation_count) {
-    // Only a type that declares guest calls folds them in: one that does not hashes as it always did.
+    // Guest calls, only when declared.
+    h = fnv_u64(h, UINT64_C(0x67756573));  // "gues"
     h = fnv_u64(h, t->resumable);
     h = gltang_continuations_hash(h, t->continuations, t->continuation_count);
   }
-  if (t->value_type || t->finalizable || t->weak_count) {
-    // The collector's members, likewise only when declared: the semantics, whether there is a finalizer (its
-    // address is not a name), and each weak slot's index in increasing order. A `copy` is an operation, so it is in
-    // `operations` above.
-    h = fnv_u64(h, UINT64_C(0x636f6c6c));  // "coll": keeps this run of numbers apart from the guest calls'
-    h = fnv_u64(h, t->value_type ? 1u : 0u);
+  if (t->finalizable || t->header.encode || t->table.inspect) {
+    // What runtime-core's hash leaves out because it is a function, here as whether there is one: a finalizer, the
+    // snapshot hooks, a debugger view.
+    h = fnv_u64(h, UINT64_C(0x686f6f6b));  // "hook"
     h = fnv_u64(h, t->finalizable ? 1u : 0u);
-    h = fnv_u64(h, t->weak_count);
-    for (uint32_t i = 0; i < t->descriptor.slot_count; ++i) {
-      if (gltang_type_weak_slot(t, i)) {
-        h = fnv_u64(h, i);
-      }
-    }
+    h = fnv_u64(h, t->header.encode ? 1u : 0u);
+    h = fnv_u64(h, t->table.inspect ? 1u : 0u);
   }
-  if (t->descriptor.snapshot || t->descriptor.inspect) {
-    // Story 8's members, likewise only when declared: whether the bytes have hooks, and whether there is a view.
-    h = fnv_u64(h, UINT64_C(0x736e6170));  // "snap"
-    h = fnv_u64(h, t->descriptor.snapshot ? 1u : 0u);
-    h = fnv_u64(h, t->descriptor.inspect ? 1u : 0u);
-  }
-  return h;
+  *out = h;
+  return true;
 }
 
-static uint32_t operations_of(const GLTANG_TypeDescriptor * d) {
+static uint32_t operations_of(const GLTANG_TypeTable * d) {
   uint32_t bits = 0;
 #define HAS(member, op) bits |= d->member ? 1u << (unsigned)(op) : 0u
   HAS(add, GLTANG_TYPE_OP_ADD);
@@ -231,56 +254,53 @@ GLTANG_Result gltang_type_registry_add(GLTANG_TypeRegistry * registry, const GLT
   if (!registry || !descriptor || gltang_type_registry_sealed(registry)) {
     return GLTANG_ERR_INVALID;
   }
-  if (descriptor->size < GLTANG_TYPE_DESCRIPTOR_MIN_SIZE) {
+  // The header as runtime-core reads it: its size, name, counts, flags, hooks and weak slots checked, and every member
+  // the host's `size` does not cover empty.
+  GRCORE_HostType header;
+  if (grcore_host_type_check(&descriptor->header, &header) != GRCORE_OK) {
     return GLTANG_ERR_INVALID;
   }
-  // The members this engine knows, as far as the host's `size` covers them;
-  // the rest stay empty. A larger `size` (a later header) is read only as far
-  // as this one goes.
-  GLTANG_TypeDescriptor copy;
-  memset(&copy, 0, sizeof copy);
-  memcpy(&copy, descriptor, descriptor->size < sizeof copy ? descriptor->size : sizeof copy);
-  copy.size = sizeof copy;
+  // The table, `size` bytes past the header as the host compiled it, never at this header's offset: the members this
+  // engine knows, as far as the table's own `size` covers them; the rest stay empty. A larger `size` (a later table)
+  // is read only as far as this one goes.
+  const GLTANG_TypeTable * host_table = grcore_host_type_table(&descriptor->header);
+  if (host_table->size < GLTANG_TYPE_TABLE_MIN_SIZE) {
+    return GLTANG_ERR_INVALID;
+  }
+  GLTANG_TypeTable table;
+  memset(&table, 0, sizeof table);
+  memcpy(&table, host_table, host_table->size < sizeof table ? host_table->size : sizeof table);
+  table.size = sizeof table;
   size_t name_length = 0;
-  if (!valid_name(copy.name, &name_length)) {
+  if (!valid_name(header.name, &name_length)) {
+    return GLTANG_ERR_INVALID;   // checked by runtime-core too; this gives the length
+  }
+  if (gltang_type_registry_find(registry, header.name, header.version)) {
     return GLTANG_ERR_INVALID;
   }
-  if (copy.slot_count > GLTANG_TYPE_SLOTS_MAX || copy.byte_count > GLTANG_TYPE_BYTES_MAX) {
-    return GLTANG_ERR_INVALID;
-  }
-  if (gltang_type_registry_find(registry, copy.name, copy.version)) {
-    return GLTANG_ERR_INVALID;
-  }
-  const uint32_t operations = operations_of(&copy);
+  const uint32_t operations = operations_of(&table);
   // Guest calls: the mask names implemented operations other than `truthy`, and a table to ask them with.
-  if (copy.resumable_ops >> (unsigned)GLTANG_TYPE_OP_COUNT) {
+  if (table.resumable_ops >> (unsigned)GLTANG_TYPE_OP_COUNT) {
     return GLTANG_ERR_INVALID;
   }
-  if ((copy.resumable_ops & ~operations) || (copy.resumable_ops & (1u << (unsigned)GLTANG_TYPE_OP_TRUTHY)) || (copy.resumable_ops & (1u << (unsigned)GLTANG_TYPE_OP_COPY))) {
+  if ((table.resumable_ops & ~operations) || (table.resumable_ops & (1u << (unsigned)GLTANG_TYPE_OP_TRUTHY)) || (table.resumable_ops & (1u << (unsigned)GLTANG_TYPE_OP_COPY))) {
     return GLTANG_ERR_INVALID;
   }
   // The collector's members. A `copy` is a value type's only; a value type with a finalizer must have one, since the
-  // default copy would duplicate what the bytes name and the finalizer would release it twice.
-  if ((unsigned)copy.copy_semantics > (unsigned)GLTANG_COPY_VALUE) {
+  // default copy would duplicate what the bytes name and the finalizer would release it twice. A finalizer releases
+  // what an instance's raw bytes name, so a type with one has raw bytes: it is also what lets a restored instance
+  // take the registry reference the finalizer lets go (its `decode` runs once per instance, custom.c), which a type
+  // with no bytes has no hook to do.
+  const bool value_type = (header.flags & GRCORE_HOST_TYPE_VALUE) != 0;
+  if ((table.copy && !value_type) || (value_type && header.finalizer && !table.copy)) {
     return GLTANG_ERR_INVALID;
   }
-  const bool value_type = copy.copy_semantics == GLTANG_COPY_VALUE;
-  if ((copy.copy && !value_type) || (value_type && copy.finalizer && !copy.copy)) {
+  if (header.finalizer && !header.byte_count) {
     return GLTANG_ERR_INVALID;
   }
-  if (copy.weak_slot_count && !copy.weak_slots) {
-    return GLTANG_ERR_INVALID;
-  }
-  // Snapshots: what `snapshot` writes only `restore` can read, so a type declares both or neither.
-  if ((copy.snapshot != NULL) != (copy.restore != NULL)) {
-    return GLTANG_ERR_INVALID;
-  }
-  const size_t weak_count = copy.weak_slots ? copy.weak_slot_count : 0u;
-  if (weak_count > copy.slot_count) {
-    return GLTANG_ERR_INVALID;   // more indices than slots: one is past the end or listed twice
-  }
-  const bool has_table = copy.continuations != NULL || copy.continuation_count != 0;
-  if ((copy.resumable_ops || has_table) && !gltang_continuations_valid(copy.continuations, copy.continuation_count)) {
+  const size_t weak_count = header.weak_slots ? header.weak_slot_count : 0u;
+  const bool has_table = table.continuations != NULL || table.continuation_count != 0;
+  if ((table.resumable_ops || has_table) && !gltang_continuations_valid(table.continuations, table.continuation_count)) {
     return GLTANG_ERR_INVALID;
   }
   if (registry->count == registry->capacity) {
@@ -292,57 +312,75 @@ GLTANG_Result gltang_type_registry_add(GLTANG_TypeRegistry * registry, const GLT
     registry->types = bigger;
     registry->capacity = grown;
   }
-  // The weak slots as one bit per slot: checked here (each below the slot count, none twice), and read by the
-  // slot calls and the copy without a search.
-  uint8_t * weak = NULL;
-  if (weak_count) {
-    weak = gcu_calloc(((size_t)copy.slot_count + 7u) / 8u, 1);
-    if (!weak) {
-      return GLTANG_ERR_OOM;
-    }
-    for (size_t i = 0; i < weak_count; ++i) {
-      uint32_t index = copy.weak_slots[i];
-      if (index >= copy.slot_count || ((weak[index >> 3] >> (index & 7u)) & 1u)) {
-        gcu_free(weak);
-        return GLTANG_ERR_INVALID;
-      }
-      weak[index >> 3] = (uint8_t)(weak[index >> 3] | (1u << (index & 7u)));
-    }
-  }
   GLTANG_Type * type = gcu_calloc(1, sizeof(GLTANG_Type));
   if (!type) {
-    gcu_free(weak);
     return GLTANG_ERR_OOM;
   }
-  type->registry = registry;
-  type->registry_id = registry->id;
-  memcpy(type->name, copy.name, name_length);
-  type->name[name_length] = '\0';
-  type->name_length = name_length;
-  type->descriptor = copy;
-  type->descriptor.name = type->name;
-  type->operations = operations;
-  type->resumable = copy.resumable_ops;
-  type->weak = weak;
-  type->weak_count = (uint32_t)weak_count;
-  type->value_type = value_type;
-  type->finalizable = copy.finalizer != NULL;
-  type->descriptor.weak_slots = NULL;   // the caller's list is not kept; the bits are the copy
-  if (has_table) {
-    void * block = gcu_calloc(1, gltang_continuations_bytes(copy.continuations, copy.continuation_count));
-    if (!block) {
-      gcu_free(weak);
+  // The weak slots: the list copied (runtime-core checked it is strictly increasing and below the slot count), one
+  // bit per slot for the slot calls and the copy, and where each slot is among an instance's words: the strong slots
+  // first, then the weak ones as one run, which is the instance's weak range (runtime-core's
+  // grcore_host_type_slot_place, computed once here).
+  if (weak_count) {
+    type->weak_slots = gcu_malloc(weak_count * sizeof(uint32_t));
+    type->weak = gcu_calloc(((size_t)header.slot_count + 7u) / 8u, 1);
+    type->place = gcu_malloc((size_t)header.slot_count * sizeof(uint32_t));
+    if (!type->weak_slots || !type->weak || !type->place) {
+      gcu_free(type->weak_slots);
+      gcu_free(type->weak);
+      gcu_free(type->place);
       gcu_free(type);
       return GLTANG_ERR_OOM;
     }
-    gltang_continuations_copy(block, copy.continuations, copy.continuation_count);
-    type->continuations = block;
-    type->continuation_count = copy.continuation_count;
-    type->descriptor.continuations = type->continuations;
+    memcpy(type->weak_slots, header.weak_slots, weak_count * sizeof(uint32_t));
+    for (size_t i = 0; i < weak_count; ++i) {
+      uint32_t index = header.weak_slots[i];
+      type->weak[index >> 3] = (uint8_t)(type->weak[index >> 3] | (1u << (index & 7u)));
+    }
+    for (uint32_t i = 0; i < header.slot_count; ++i) {
+      (void)grcore_host_type_slot_place(&header, i, &type->place[i]);
+    }
   }
-  type->table_hash = table_hash(type);
+  type->registry = registry;
+  type->registry_id = registry->id;
+  type->generation = registry->generation;
+  memcpy(type->name, header.name, name_length);
+  type->name[name_length] = '\0';
+  type->name_length = name_length;
+  type->header = header;
+  type->header.name = type->name;
+  type->header.weak_slots = type->weak_slots;
+  type->header.weak_slot_count = weak_count;
+  type->table = table;
+  type->operations = operations;
+  type->resumable = table.resumable_ops;
+  type->weak_count = (uint32_t)weak_count;
+  type->value_type = value_type;
+  type->finalizable = header.finalizer != NULL;
+  if (has_table) {
+    void * block = gcu_calloc(1, gltang_continuations_bytes(table.continuations, table.continuation_count));
+    if (!block) {
+      gcu_free(type->weak_slots);
+      gcu_free(type->weak);
+      gcu_free(type->place);
+      gcu_free(type);
+      return GLTANG_ERR_OOM;
+    }
+    gltang_continuations_copy(block, table.continuations, table.continuation_count);
+    type->continuations = block;
+    type->continuation_count = table.continuation_count;
+    type->table.continuations = type->continuations;
+  }
+  if (!table_hash(type, &type->table_hash)) {
+    gcu_free(type->continuations);
+    gcu_free(type->weak_slots);
+    gcu_free(type->weak);
+    gcu_free(type->place);
+    gcu_free(type);
+    return GLTANG_ERR_INVALID;
+  }
+  gltang_vm_type_init_heap(type);
   registry->types[registry->count++] = type;
-  registry->bindable = registry->bindable || !copy.thread_safe;
+  registry->bindable = registry->bindable || !(header.flags & GRCORE_HOST_TYPE_THREAD_SAFE);
   if (out_type) {
     *out_type = type;
   }
@@ -428,7 +466,7 @@ const char * gltang_type_name(const GLTANG_Type * type) {
 }
 
 uint32_t gltang_type_version(const GLTANG_Type * type) {
-  return type ? type->descriptor.version : 0;
+  return type ? type->header.version : 0;
 }
 
 const GLTANG_TypeRegistry * gltang_type_registry(const GLTANG_Type * type) {
@@ -436,15 +474,15 @@ const GLTANG_TypeRegistry * gltang_type_registry(const GLTANG_Type * type) {
 }
 
 void * gltang_type_user(const GLTANG_Type * type) {
-  return type ? type->descriptor.user : NULL;
+  return type ? type->header.user : NULL;
 }
 
 uint32_t gltang_type_slot_count(const GLTANG_Type * type) {
-  return type ? type->descriptor.slot_count : 0;
+  return type ? type->header.slot_count : 0;
 }
 
 uint32_t gltang_type_byte_count(const GLTANG_Type * type) {
-  return type ? type->descriptor.byte_count : 0;
+  return type ? type->header.byte_count : 0;
 }
 
 uint64_t gltang_type_table_hash(const GLTANG_Type * type) {
@@ -456,7 +494,7 @@ bool gltang_type_same(const GLTANG_Type * a, const GLTANG_Type * b) {
     return a == b;
   }
   // The whole tuple, never the address: two registries holding one name and
-  // version hold two types (AD-29).
-  return a->registry_id == b->registry_id && a->descriptor.version == b->descriptor.version &&
+  // version hold two types, and so do two generations of one registry (AD-29).
+  return a->registry_id == b->registry_id && a->generation == b->generation && a->header.version == b->header.version &&
          a->name_length == b->name_length && !memcmp(a->name, b->name, a->name_length);
 }

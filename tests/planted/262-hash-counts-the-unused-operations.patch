@@ -1,14 +1,15 @@
-# 262 a table hash that changes for a type that uses none of the new operations
-# defect: the table hash folds in the number of operations the engine knows, so every type's hash moved when an operation was added
-# caught by: the hash-as-before-story-6 test (testCustom_ops)
+# 262 the hash counts the operations a type does not implement
+# defect: the table hash is given every operation the engine knows, so every type's hash moves when an operation is added
+# caught by: the hash-covers-the-operations-it-implements test (testCustom_ops)
 #
 --- a/src/library/types.c
 +++ b/src/library/types.c
-@@ -154,6 +154,7 @@
-   h = fnv_u64(h, t->descriptor.byte_count);
-   h = fnv_u64(h, t->descriptor.thread_safe ? 1u : 0u);
-   h = fnv_u64(h, t->operations);
-+  h = fnv_u64(h, GLTANG_TYPE_OP_COUNT); /* planted */
-   if (t->resumable || t->continuation_count) {
-     // Only a type that declares guest calls folds them in: one that does not hashes as it always did.
-     h = fnv_u64(h, t->resumable);
+@@ -192,7 +192,7 @@
+   uint32_t ids[GLTANG_TYPE_OP_COUNT];
+   size_t count = 0;
+   for (uint32_t op = 0; op < (uint32_t)GLTANG_TYPE_OP_COUNT; ++op) {
+-    if ((t->operations >> op) & 1u) {
++    if (true || ((t->operations >> op) & 1u)) { /* planted: every operation the engine knows */
+       ids[count++] = op;
+     }
+   }

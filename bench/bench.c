@@ -1273,12 +1273,12 @@ static GLTANG_TypeRegistry * bench_types(void) {
   static GLTANG_TypeRegistry * registry;
   if (!registry) {
     GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "money";
-    d.version = 1;
-    d.byte_count = sizeof(int64_t);
-    d.thread_safe = true;
-    d.add = bench_money_add;
-    d.attribute_get = bench_money_get;
+    d.header.name = "money";
+    d.header.version = 1;
+    d.header.byte_count = sizeof(int64_t);
+    d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+    d.table.add = bench_money_add;
+    d.table.attribute_get = bench_money_get;
     if (gltang_type_registry_create(&registry) != GLTANG_OK || gltang_type_registry_add(registry, &d, &bench_money) != GLTANG_OK) {
       setup_failed("the custom type");
     }
@@ -1516,16 +1516,16 @@ static GLTANG_TypeRegistry * bench_coll_types(void) {
   static GLTANG_TypeRegistry * registry;
   if (!registry) {
     GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "coll";
-    d.version = 1;
-    d.byte_count = 2u * sizeof(int64_t);
-    d.thread_safe = true;
-    d.iterator_begin = bench_coll_begin;
-    d.iterator_next = bench_coll_next;
-    d.call = bench_coll_call;
-    d.cast = bench_coll_cast;
-    d.truthy = bench_coll_truthy;
-    d.to_string = bench_coll_to_string;
+    d.header.name = "coll";
+    d.header.version = 1;
+    d.header.byte_count = 2u * sizeof(int64_t);
+    d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+    d.table.iterator_begin = bench_coll_begin;
+    d.table.iterator_next = bench_coll_next;
+    d.table.call = bench_coll_call;
+    d.table.cast = bench_coll_cast;
+    d.table.truthy = bench_coll_truthy;
+    d.table.to_string = bench_coll_to_string;
     if (gltang_type_registry_create(&registry) != GLTANG_OK || gltang_type_registry_add(registry, &d, &bench_coll) != GLTANG_OK
         || gltang_type_registry_add_attribute(registry, GLTANG_KIND_STRING, "slug", bench_slug, NULL) != GLTANG_OK) {
       setup_failed("the coll type");
@@ -1657,14 +1657,14 @@ static GLTANG_TypeRegistry * bench_view_types(void) {
   static GLTANG_TypeRegistry * registry;
   if (!registry) {
     GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "view";
-    d.version = 1;
-    d.slot_count = 1;
-    d.thread_safe = true;
-    d.call = bench_view_call;
-    d.resumable_ops = 1u << GLTANG_TYPE_OP_CALL;
-    d.continuations = bench_view_table;
-    d.continuation_count = 1;
+    d.header.name = "view";
+    d.header.version = 1;
+    d.header.slot_count = 1;
+    d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+    d.table.call = bench_view_call;
+    d.table.resumable_ops = 1u << GLTANG_TYPE_OP_CALL;
+    d.table.continuations = bench_view_table;
+    d.table.continuation_count = 1;
     if (gltang_type_registry_create(&registry) != GLTANG_OK || gltang_type_registry_add(registry, &d, &bench_view) != GLTANG_OK) {
       setup_failed("the view type");
     }
@@ -1738,8 +1738,8 @@ static const GLTANG_Type * bench_node;
 static const GLTANG_Type * bench_point;
 static uint64_t bench_finalized;
 
-static void bench_finalize(void * user, void * bytes, size_t byte_count) {
-  (void)user;
+static void bench_finalize(const GRCORE_HostType * type, void * bytes, size_t byte_count) {
+  (void)type;
   (void)bytes;
   (void)byte_count;
   ++bench_finalized;
@@ -1858,23 +1858,23 @@ static GLTANG_TypeRegistry * bench_collector_types(void) {
   static const uint32_t weak[] = {0};
   if (!registry) {
     GLTANG_TypeDescriptor r = GLTANG_TYPE_DESCRIPTOR_INIT;
-    r.name = "res";
-    r.byte_count = sizeof(int64_t);
-    r.thread_safe = true;
-    r.finalizer = bench_finalize;
+    r.header.name = "res";
+    r.header.byte_count = sizeof(int64_t);
+    r.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+    r.header.finalizer = bench_finalize;
     GLTANG_TypeDescriptor n = GLTANG_TYPE_DESCRIPTOR_INIT;
-    n.name = "node";
-    n.slot_count = 1;
-    n.byte_count = sizeof(int64_t);
-    n.thread_safe = true;
-    n.weak_slots = weak;
-    n.weak_slot_count = 1;
+    n.header.name = "node";
+    n.header.slot_count = 1;
+    n.header.byte_count = sizeof(int64_t);
+    n.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+    n.header.weak_slots = weak;
+    n.header.weak_slot_count = 1;
     GLTANG_TypeDescriptor v = GLTANG_TYPE_DESCRIPTOR_INIT;
-    v.name = "point";
-    v.slot_count = 1;
-    v.byte_count = sizeof(int64_t);
-    v.thread_safe = true;
-    v.copy_semantics = GLTANG_COPY_VALUE;
+    v.header.name = "point";
+    v.header.slot_count = 1;
+    v.header.byte_count = sizeof(int64_t);
+    v.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+    v.header.flags |= GRCORE_HOST_TYPE_VALUE;
     if (gltang_type_registry_create(&registry) != GLTANG_OK || gltang_type_registry_add(registry, &r, &bench_res) != GLTANG_OK
         || gltang_type_registry_add(registry, &n, &bench_node) != GLTANG_OK || gltang_type_registry_add(registry, &v, &bench_point) != GLTANG_OK) {
       setup_failed("the collector model's types");

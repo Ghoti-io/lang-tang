@@ -68,37 +68,9 @@ static void map_store_trace(GRHEAP_Tracer * tracer, void * payload) {
   }
 }
 
-// An instance of a host-defined type: the slots, as many as its header says
-// (AD-11: the engine traces, no module does). The raw bytes after them are
-// never traced. The type pointer is the one host pointer it holds: an image
-// writes it by name and the bytes through the type's hooks (custom.c).
-// A weak slot is traced like any other: it holds the slot's cell, which the
-// instance keeps alive, and the cell's target is the heap's to clear.
-static void custom_trace(GRHEAP_Tracer * tracer, void * payload) {
-  GLTANG_CustomObject * object = payload;
-  for (uint32_t i = 0; i < object->slot_count; ++i) {
-    grheap_trace_word(tracer, &object->slots[i]);
-  }
-}
-
-const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, gltang_vm_custom_restore, &gltang_codec);
-
-// An instance of a type with a finalizer: the same layout, trace and image
-// hook, and a destroy hook that runs the finalizer (custom.c). A type of its
-// own, chosen when the instance is made, so an instance of a type with none
-// has no destroy hook to run.
-const GRHEAP_Type gltang_type_custom_final = GRHEAP_TYPE_INIT_CODEC("lang-tang custom final", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, gltang_vm_custom_final_restore, &gltang_codec);
-
-// The cell of a weak slot (vm_internal.h, GLTANG_WeakCell): no trace (its one
-// slot is the weak one, which the heap handles), the value codec's words
-// (`encoded`, so an immediate is left alone and never cleared), and no
-// callback when it clears: no host code can run there. An image carries a
-// cell as the heap's weak object it is (its target kept only where something
-// else reaches it), and a restore registers it again.
-static const GRHEAP_WeakSpec weak_cell_spec = {GRHEAP_WEAK_CELL, offsetof(GLTANG_WeakCell, target), 0, 0, true, NULL};
-_Static_assert(offsetof(GLTANG_WeakCell, target) % 8u == 0, "the heap reads a weak slot at an 8-byte-aligned offset");
-
-const GRHEAP_Type gltang_type_weak_cell = GRHEAP_TYPE_INIT_CODEC("lang-tang weak cell", sizeof(GLTANG_WeakCell), NULL, NULL, &weak_cell_spec, NULL, NULL, &gltang_codec);
+// An instance of a host-defined type is runtime-heap's host instance, made as a heap type of its type's own
+// (custom.c): the heap's hooks trace its strong slots, keep its weak slots as the weak range, never trace its raw
+// bytes, and write it into an image by its type's name and the bytes through the type's `encode`.
 
 const GRHEAP_Type gltang_type_integer = GRHEAP_TYPE_INIT_CODEC("lang-tang integer", sizeof(GLTANG_IntegerObject), NULL, NULL, NULL, NULL, NULL, &gltang_codec);
 const GRHEAP_Type gltang_type_float = GRHEAP_TYPE_INIT_CODEC("lang-tang float", sizeof(GLTANG_FloatObject), NULL, NULL, NULL, NULL, NULL, &gltang_codec);
@@ -201,7 +173,6 @@ GLTANG_ValueKind gltang_vm_kind(GLTANG_Value v) {
     [GLTANG_OBJ_CUSTOM] = GLTANG_KIND_CUSTOM,
     // Never a language value; null if one is ever asked about.
     [GLTANG_OBJ_PENDING] = GLTANG_KIND_NULL,
-    [GLTANG_OBJ_WEAK] = GLTANG_KIND_NULL,
   };
   uint32_t k = gltang_object_kind(v);
   return k < sizeof kinds ? (GLTANG_ValueKind)kinds[k] : GLTANG_KIND_NULL;
@@ -283,7 +254,7 @@ bool gltang_vm_truthy(GLTANG_Value v) {
     case GLTANG_KIND_FUNCTION: return true;  // unspecified by the reference
     case GLTANG_KIND_LIBRARY: return true;
     case GLTANG_KIND_RNG: return true;
-    case GLTANG_KIND_CUSTOM: return (gltang_vm_custom(v)->flags & GLTANG_CUSTOM_FLAG_ERROR) == 0;  // pure: a marked instance is falsy; the type's `truthy` is asked by gltang_vm_custom_truth, a GC point
+    case GLTANG_KIND_CUSTOM: return (gltang_vm_custom(v)->engine_flags & GLTANG_CUSTOM_FLAG_ERROR) == 0;  // pure: a marked instance is falsy; the type's `truthy` is asked by gltang_vm_custom_truth, a GC point
     case GLTANG_KIND_ERROR: return false;
   }
   return false;

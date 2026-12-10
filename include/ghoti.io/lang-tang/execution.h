@@ -831,7 +831,7 @@ typedef GRCORE_Snapshot GLTANG_Snapshot;
  * Allowed only when the execution is paused, or `NEW` and parked outside `run`,
  * from the context's owning thread, with no host or native frame above `run`, no
  * template call in flight and no open budget scope (AD-20); the heap must hold no
- * C root (`grheap_root_add`), handle, pin or weak cell, and no root source may
+ * C root (`grheap_root_add`), handle or pin, and no root source may
  * report a conservative range. A library, native function or template the
  * program holds must be findable again by name: a library with no name, or a
  * name that does not find that library, refuses the snapshot. A template that

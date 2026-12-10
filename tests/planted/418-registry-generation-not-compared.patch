@@ -1,0 +1,14 @@
+# 418 a type compared without its registry generation
+# defect: `gltang_type_same` leaves the registry generation out of the tuple, so a type of the next generation is the same type as the one it replaces
+# caught by: the next-generation test (testCustom)
+#
+--- a/src/library/types.c
++++ b/src/library/types.c
+@@ -495,6 +495,6 @@
+   }
+   // The whole tuple, never the address: two registries holding one name and
+   // version hold two types, and so do two generations of one registry (AD-29).
+-  return a->registry_id == b->registry_id && a->generation == b->generation && a->header.version == b->header.version &&
++  return a->registry_id == b->registry_id && /* planted: the generation is not compared */ a->header.version == b->header.version &&
+          a->name_length == b->name_length && !memcmp(a->name, b->name, a->name_length);
+ }

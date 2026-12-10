@@ -1,0 +1,15 @@
+# 261 the table read past its size
+# defect: the registry copies the engine's whole operation table from the host's, ignoring the table's `size`, so members a shorter table does not have are read from whatever follows
+# caught by: the table-sized-for-the-first-version test (testCustom_ops)
+#
+--- a/src/library/types.c
++++ b/src/library/types.c
+@@ -269,7 +269,7 @@
+   }
+   GLTANG_TypeTable table;
+   memset(&table, 0, sizeof table);
+-  memcpy(&table, host_table, host_table->size < sizeof table ? host_table->size : sizeof table);
++  memcpy(&table, host_table, sizeof table); /* planted: the table's size is ignored */
+   table.size = sizeof table;
+   size_t name_length = 0;
+   if (!valid_name(header.name, &name_length)) {

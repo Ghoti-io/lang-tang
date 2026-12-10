@@ -1,0 +1,35 @@
+# 416 raw bytes traced
+# defect: the heap type's trace reports each word of the raw bytes as a value, so bytes that look like a reference are followed
+# caught by: the raw-bytes test under forced torture and verify (testCustom_collector)
+#
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -231,6 +231,17 @@
+ 
+ const GRHEAP_WeakSpec gltang_custom_weak_spec = {GRHEAP_WEAK_RANGE, 0, 0, 0, true, weak_cleared};
+ 
++/* planted: the raw bytes are traced as value words */
++static void planted_trace(GRHEAP_Tracer * tracer, void * payload) {
++  grheap_host_instance_trace(tracer, payload);
++  GRHEAP_HostInstance * object = payload;
++  const size_t words = object->type ? object->type->byte_count / sizeof(uint64_t) : 0u;
++  uint64_t * bytes = &grheap_host_instance_words(object)[object->slot_count];
++  for (size_t i = 0; i < words; ++i) {
++    grheap_trace_word(tracer, &bytes[i]);
++  }
++}
++
+ void gltang_vm_type_init_heap(GLTANG_Type * type) {
+   // The header the heap is given: the host's as checked, with the engine's hooks around the host's. A finalizer is
+   // wrapped so that the registry reference an instance holds is let go after it; the snapshot hooks are wrapped for
+@@ -244,8 +255,9 @@
+   // (gltang_vm_custom_resolve). Nothing else about it differs between types but the destroy hook and the weak spec.
+   snprintf(type->heap_name, sizeof type->heap_name, HEAP_NAME_PREFIX "%016llx %lu %s", (unsigned long long)type->table_hash,
+            (unsigned long)type->header.version, type->name);
+-  const GRHEAP_Type made = GRHEAP_HOST_INSTANCE_TYPE(type->heap_name, &gltang_codec, type->finalizable,
++  GRHEAP_Type made = GRHEAP_HOST_INSTANCE_TYPE(type->heap_name, &gltang_codec, type->finalizable,
+                                                      type->weak_count ? &gltang_custom_weak_spec : NULL);
++  made.trace = planted_trace;
+   type->heap_type = made;
+ }
+ 

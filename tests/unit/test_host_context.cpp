@@ -274,10 +274,10 @@ TEST(CallContext, AnOperationOfAHostTypeFindsItToo) {
   GLTANG_TypeRegistry * registry = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "probe";
-  d.thread_safe = true;
-  d.user = &state;
-  d.call = [](GLTANG_NativeCall * call, void * u, GLTANG_Handle, const GLTANG_Handle *, size_t) {
+  d.header.name = "probe";
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  d.header.user = &state;
+  d.table.call = [](GLTANG_NativeCall * call, void * u, GLTANG_Handle, const GLTANG_Handle *, size_t) {
     static_cast<State *>(u)->seen.push_back(gltang_call_context(call));
     gltang_call_return_integer(call, 3);
     return GLTANG_OP_OK;
@@ -310,13 +310,13 @@ TEST(CallContext, ACallbackFindsATypeByNameAndVersionAmongTheAttachedRegistries)
   ASSERT_EQ(gltang_type_registry_create(&first), GLTANG_OK);
   ASSERT_EQ(gltang_type_registry_create(&second), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "account";
-  d.version = 2;
-  d.thread_safe = true;
+  d.header.name = "account";
+  d.header.version = 2;
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
   const GLTANG_Type * account = nullptr;
   ASSERT_EQ(gltang_type_registry_add(first, &d, &account), GLTANG_OK);
-  d.name = "page";
-  d.version = 0;
+  d.header.name = "page";
+  d.header.version = 0;
   const GLTANG_Type * page = nullptr;
   ASSERT_EQ(gltang_type_registry_add(second, &d, &page), GLTANG_OK);
   struct Found {

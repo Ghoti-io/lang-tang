@@ -300,6 +300,10 @@ struct Config {
   /// on. A test that keeps an address in a C variable across a collection turns
   /// it off, as it does torture; the setter exists only where the mode does.
   int relocate = -1;
+  /// runtime-heap's weak-slot poison arm (every non-zero weak slot kept masked in memory, so a weak slot loaded
+  /// directly rather than read through the heap is caught), three-way as the instruments are: -1 takes
+  /// GRHEAP_WEAK_POISON from the environment, 0 forces it off, 1 on.
+  int weak_poison = -1;
   /// The baseline JIT's threshold (polls before a function tiers up), three-way
   /// as the instruments are: -1 takes GLTANG_TEST_JIT_THRESHOLD from the
   /// environment (and the library's default when that is unset), 0 forces
@@ -478,6 +482,9 @@ class Context {
       }
       if (config.verify >= 0) {
         grheap_options_set_verify(heap_options, config.verify != 0 ? GRHEAP_VERIFY_ABORT : GRHEAP_VERIFY_OFF);
+      }
+      if (config.weak_poison >= 0) {
+        grheap_options_set_weak_poison(heap_options, config.weak_poison != 0);
       }
 #ifdef GLTANG_TEST_HAS_RELOCATE
       if (config.relocate >= 0) {

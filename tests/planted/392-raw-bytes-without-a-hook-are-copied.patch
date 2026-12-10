@@ -1,15 +1,21 @@
-# 392 raw bytes without a hook are copied
-# defect: an instance with raw bytes and no snapshot hook is written with its bytes as they are
+# 392 raw bytes with no hook are copied
+# defect: the encode trampoline writes the raw bytes of a type with no `encode` as they are
 # caught by: testCustom_snapshot and testCustom (the raw-bytes refusal tests)
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -391,7 +391,7 @@
-   const GLTANG_Type * type = custom->type;
-   const GLTANG_TypeDescriptor * d = &type->descriptor;
-   GLTANG_Execution * exec = gltang_vm_execution_of(context);
--  if (d->byte_count && !d->snapshot) {
-+  if (d->byte_count && !d->snapshot && false) {
+@@ -422,8 +422,12 @@
+   const GLTANG_Type * type = gltang_type_of_header(header);
+   if (!type->header.encode) {
      // Only the type knows what its bytes name: with no hook, nothing may copy them.
-     refuse_for(exec, type, type->name, d->version);
-     return GRHEAP_ERR_INVALID;
+-    refuse_for(snapshot_scope, type, type->name, type->header.version);
+-    return GRCORE_ERR_INVALID;
++    *out_length = type->header.byte_count; /* planted: the bytes as they are */
++    if (capacity < type->header.byte_count) {
++      return GRCORE_ERR_LIMIT;
++    }
++    memcpy(out, bytes, type->header.byte_count);
++    return GRCORE_OK;
+   }
+   GRCORE_Result r = type->header.encode(&type->header, bytes, out, capacity, out_length);
+   if (r != GRCORE_OK && r != GRCORE_ERR_LIMIT && r != GRCORE_ERR_OOM) {

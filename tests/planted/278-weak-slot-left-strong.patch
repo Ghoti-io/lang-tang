@@ -1,0 +1,33 @@
+# 278 a weak slot left strong
+# defect: the heap type's trace reports the weak slots too, so a weak target is never collected and the slot never clears
+# caught by: the weak-slot tests (a dead target reads null and cleared, and its finalizer runs) (testCustom_collector)
+#
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -231,6 +231,15 @@
+ 
+ const GRHEAP_WeakSpec gltang_custom_weak_spec = {GRHEAP_WEAK_RANGE, 0, 0, 0, true, weak_cleared};
+ 
++/* planted: the weak slots are traced as strong ones */
++static void planted_trace(GRHEAP_Tracer * tracer, void * payload) {
++  grheap_host_instance_trace(tracer, payload);
++  GRHEAP_HostInstance * object = payload;
++  for (uint32_t i = object->slot_count - object->weak_count; i < object->slot_count; ++i) {
++    grheap_trace_word(tracer, &grheap_host_instance_words(object)[i]);
++  }
++}
++
+ void gltang_vm_type_init_heap(GLTANG_Type * type) {
+   // The header the heap is given: the host's as checked, with the engine's hooks around the host's. A finalizer is
+   // wrapped so that the registry reference an instance holds is let go after it; the snapshot hooks are wrapped for
+@@ -244,8 +253,9 @@
+   // (gltang_vm_custom_resolve). Nothing else about it differs between types but the destroy hook and the weak spec.
+   snprintf(type->heap_name, sizeof type->heap_name, HEAP_NAME_PREFIX "%016llx %lu %s", (unsigned long long)type->table_hash,
+            (unsigned long)type->header.version, type->name);
+-  const GRHEAP_Type made = GRHEAP_HOST_INSTANCE_TYPE(type->heap_name, &gltang_codec, type->finalizable,
++  GRHEAP_Type made = GRHEAP_HOST_INSTANCE_TYPE(type->heap_name, &gltang_codec, type->finalizable,
+                                                      type->weak_count ? &gltang_custom_weak_spec : NULL);
++  made.trace = planted_trace;
+   type->heap_type = made;
+ }
+ 

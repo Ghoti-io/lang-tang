@@ -12,6 +12,6 @@
      ++exec->jit_stats.custom_calls;
 -    exec->suspend_mode = 1;
 +    /* planted: no suspend mode */
-     hit = site_hit(exec, GLTANG_OP_CAST, gltang_vm_custom(value)->type, (uint8_t)type);
+     hit = site_hit(exec, GLTANG_OP_CAST, gltang_custom_type(gltang_vm_custom(value)), (uint8_t)type);
    }
    GLTANG_Value result = hit ? gltang_vm_op_custom_cast(exec, value, (GLTANG_Cast_Type)type) : gltang_vm_op_cast(exec, value, (GLTANG_Cast_Type)type);

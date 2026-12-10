@@ -1,9 +1,9 @@
 // Snapshots and the debugger for host-defined types (type.h, "Snapshots and the
 // debugger"): an instance is written by its type's name, version and table hash,
-// its slots as values and its raw bytes through the type's `snapshot`, and is
-// restored by name among the destination's attached registries through the
-// type's `restore`. A debugger shows an instance's slots, or its type's `inspect`
-// text, and runs no other host code.
+// its slots as values and its raw bytes through the header's `encode`, and is
+// restored by name among the destination's attached registries through its
+// `decode`. A debugger shows an instance's slots, or its type's `inspect` text,
+// and runs no other host code.
 //
 // Every round trip restores into a second set of types made from the same
 // declarations, so that the destination finds its types by name and never by the
@@ -11,12 +11,12 @@
 //
 // The types under test (each made by a native of the library `s`):
 //   acct   a reference type with a finalizer, the hooks and `inspect`: two slots (1 weak) and sixteen bytes,
-//          a balance and an id. Its `snapshot` writes the id before the balance, so that a restore that
+//          a balance and an id. Its `encode` writes the id before the balance, so that a restore that
 //          copied the bytes as they were would read them swapped.
 //   box    one slot and no raw bytes: it needs no hook.
 //   raw    eight raw bytes and no hook: an image refuses it.
-//   fussy  the hooks over eight bytes; `snapshot` answers false for a negative value, and what `restore`
-//          does is set by the test (Kit::restore_mode).
+//   fussy  the hooks over eight bytes; `encode` refuses a negative value, and what `decode` does is set
+//          by the test (Kit::restore_mode).
 
 #include "exec_harness.h"
 #include "test_helpers.h"
@@ -53,19 +53,20 @@ struct Kit {
   const GLTANG_Type * link = nullptr;
   Context * context = nullptr;
   std::vector<int64_t> finalized;   ///< The ids of the accts finalized, in order.
-  int snapshots = 0;                ///< `snapshot` calls.
-  int restores = 0;                 ///< `restore` calls.
+  int snapshots = 0;                ///< `encode` calls.
+  int restores = 0;                 ///< `decode` calls.
   int inspects = 0;                 ///< `inspect` calls.
   int other_calls = 0;              ///< Any other callback of these types.
-  /// What fussy's `restore` does: 0 reads its value; 1 answers false; 2 reads half and answers true;
-  /// 3 reads past the end and answers true.
+  /// What fussy's `decode` does: 0 reads its value; 1 answers GRCORE_ERR_INVALID; 2 answers GRCORE_ERR_CORRUPT;
+  /// 3 writes half its value and answers GRCORE_ERR_CORRUPT.
   int restore_mode = 0;
-  bool acct_restore_fails = false;  ///< acct's `restore` reads its bytes and answers false.
+  bool acct_restore_fails = false;  ///< acct's `decode` writes its bytes and answers GRCORE_ERR_INVALID.
 
   struct Options {
     uint32_t acct_version = 1;
     bool acct_extra_operation = false;  ///< Declare `negate` too: the same name and version, another table.
     bool fussy = true;
+    bool only_acct = false;             ///< Declare acct alone, so that the kit can be attached beside another.
   };
   Kit() : Kit(Options()) {}
   explicit Kit(const Options & o);
@@ -78,33 +79,40 @@ Kit * kit_of(void * user) {
   return static_cast<Kit *>(user);
 }
 
-bool acct_snapshot(void * user, const void * bytes, size_t byte_count, GLTANG_SnapshotWriter * w) {
-  Kit * k = kit_of(user);
+GRCORE_Result acct_encode(const GRCORE_HostType * type, const void * bytes, uint8_t * out, size_t capacity, size_t * out_length) {
+  Kit * k = kit_of(type->user);
   ++k->snapshots;
-  EXPECT_EQ(byte_count, sizeof(Acct));
-  Acct a;
-  std::memcpy(&a, bytes, sizeof a);
-  return gltang_snapshot_write(w, &a.id, sizeof a.id) == GLTANG_OK &&
-         gltang_snapshot_write(w, &a.balance, sizeof a.balance) == GLTANG_OK;
-}
-
-bool acct_restore(void * user, GLTANG_SnapshotReader * r, void * bytes, size_t byte_count) {
-  Kit * k = kit_of(user);
-  ++k->restores;
-  EXPECT_EQ(byte_count, sizeof(Acct));
-  EXPECT_EQ(gltang_snapshot_remaining(r), sizeof(Acct));
-  Acct a;
-  if (gltang_snapshot_read(r, &a.id, sizeof a.id) != GLTANG_OK || gltang_snapshot_read(r, &a.balance, sizeof a.balance) != GLTANG_OK) {
-    return false;
+  EXPECT_EQ(type->byte_count, sizeof(Acct));
+  *out_length = sizeof(Acct);
+  if (capacity < sizeof(Acct)) {
+    return GRCORE_ERR_LIMIT;
   }
-  std::memcpy(bytes, &a, sizeof a);
-  return !k->acct_restore_fails;
-}
-
-void acct_finalize(void * user, void * bytes, size_t) {
   Acct a;
   std::memcpy(&a, bytes, sizeof a);
-  kit_of(user)->finalized.push_back(a.id);
+  std::memcpy(out, &a.id, sizeof a.id);
+  std::memcpy(out + sizeof a.id, &a.balance, sizeof a.balance);
+  return GRCORE_OK;
+}
+
+GRCORE_Result acct_decode(const GRCORE_HostType * type, const uint8_t * in, size_t length, void * bytes) {
+  Kit * k = kit_of(type->user);
+  ++k->restores;
+  EXPECT_EQ(type->byte_count, sizeof(Acct));
+  EXPECT_EQ(length, sizeof(Acct));
+  if (length != sizeof(Acct)) {
+    return GRCORE_ERR_CORRUPT;
+  }
+  Acct a;
+  std::memcpy(&a.id, in, sizeof a.id);
+  std::memcpy(&a.balance, in + sizeof a.id, sizeof a.balance);
+  std::memcpy(bytes, &a, sizeof a);
+  return k->acct_restore_fails ? GRCORE_ERR_INVALID : GRCORE_OK;
+}
+
+void acct_finalize(const GRCORE_HostType * type, void * bytes, size_t) {
+  Acct a;
+  std::memcpy(&a, bytes, sizeof a);
+  kit_of(type->user)->finalized.push_back(a.id);
 }
 
 size_t acct_inspect(void * user, const void * bytes, size_t, char * buffer, size_t size) {
@@ -126,35 +134,41 @@ GLTANG_OpStatus acct_negate(GLTANG_NativeCall *, void * user, GLTANG_Handle) {
   return GLTANG_OP_DECLINE;
 }
 
-bool fussy_snapshot(void * user, const void * bytes, size_t, GLTANG_SnapshotWriter * w) {
-  ++kit_of(user)->snapshots;
+GRCORE_Result fussy_encode(const GRCORE_HostType * type, const void * bytes, uint8_t * out, size_t capacity, size_t * out_length) {
+  ++kit_of(type->user)->snapshots;
   int64_t v;
   std::memcpy(&v, bytes, sizeof v);
-  return v >= 0 && gltang_snapshot_write(w, &v, sizeof v) == GLTANG_OK;
+  *out_length = sizeof v;
+  if (v < 0) {
+    return GRCORE_ERR_INVALID;
+  }
+  if (capacity < sizeof v) {
+    return GRCORE_ERR_LIMIT;
+  }
+  std::memcpy(out, &v, sizeof v);
+  return GRCORE_OK;
 }
 
-bool fussy_restore(void * user, GLTANG_SnapshotReader * r, void * bytes, size_t) {
-  Kit * k = kit_of(user);
+GRCORE_Result fussy_decode(const GRCORE_HostType * type, const uint8_t * in, size_t length, void * bytes) {
+  Kit * k = kit_of(type->user);
   ++k->restores;
   int64_t v = 0;
   switch (k->restore_mode) {
     case 1:
-      return false;
-    case 2: {
-      int32_t half = 0;
-      return gltang_snapshot_read(r, &half, sizeof half) == GLTANG_OK;
-    }
-    case 3: {
-      unsigned char more[16];
-      EXPECT_EQ(gltang_snapshot_read(r, more, sizeof more), GLTANG_ERR_INVALID) << "a read past the end fails";
-      return true;
-    }
+      return GRCORE_ERR_INVALID;
+    case 2:
+      return GRCORE_ERR_CORRUPT;
+    case 3:
+      // Half written, then refused: nothing is to read what the type did not finish.
+      std::memcpy(bytes, in, length / 2u);
+      return GRCORE_ERR_CORRUPT;
     default:
-      if (gltang_snapshot_read(r, &v, sizeof v) != GLTANG_OK) {
-        return false;
+      if (length != sizeof v) {
+        return GRCORE_ERR_CORRUPT;
       }
+      std::memcpy(&v, in, sizeof v);
       std::memcpy(bytes, &v, sizeof v);
-      return true;
+      return GRCORE_OK;
   }
 }
 
@@ -164,50 +178,53 @@ const uint32_t kLinkWeak[] = {0};
 Kit::Kit(const Options & o) {
   EXPECT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "acct";
-  d.version = o.acct_version;
-  d.slot_count = 2;
-  d.byte_count = sizeof(Acct);
-  d.user = this;
-  d.finalizer = acct_finalize;
-  d.weak_slots = kAcctWeak;
-  d.weak_slot_count = 1;
-  d.snapshot = acct_snapshot;
-  d.restore = acct_restore;
-  d.inspect = acct_inspect;
-  d.to_string = acct_text;
+  d.header.name = "acct";
+  d.header.version = o.acct_version;
+  d.header.slot_count = 2;
+  d.header.byte_count = sizeof(Acct);
+  d.header.user = this;
+  d.header.finalizer = acct_finalize;
+  d.header.weak_slots = kAcctWeak;
+  d.header.weak_slot_count = 1;
+  d.header.encode = acct_encode;
+  d.header.decode = acct_decode;
+  d.table.inspect = acct_inspect;
+  d.table.to_string = acct_text;
   if (o.acct_extra_operation) {
-    d.negate = acct_negate;
+    d.table.negate = acct_negate;
   }
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &acct), GLTANG_OK);
+  if (o.only_acct) {
+    return;
+  }
 
   d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "box";
-  d.slot_count = 1;
-  d.user = this;
+  d.header.name = "box";
+  d.header.slot_count = 1;
+  d.header.user = this;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &box), GLTANG_OK);
 
   d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "raw";
-  d.byte_count = 8;
-  d.user = this;
+  d.header.name = "raw";
+  d.header.byte_count = 8;
+  d.header.user = this;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &raw), GLTANG_OK);
 
   d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "link";
-  d.slot_count = 1;
-  d.weak_slots = kLinkWeak;
-  d.weak_slot_count = 1;
-  d.user = this;
+  d.header.name = "link";
+  d.header.slot_count = 1;
+  d.header.weak_slots = kLinkWeak;
+  d.header.weak_slot_count = 1;
+  d.header.user = this;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &link), GLTANG_OK);
 
   if (o.fussy) {
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "fussy";
-    d.byte_count = 8;
-    d.user = this;
-    d.snapshot = fussy_snapshot;
-    d.restore = fussy_restore;
+    d.header.name = "fussy";
+    d.header.byte_count = 8;
+    d.header.user = this;
+    d.header.encode = fussy_encode;
+    d.header.decode = fussy_decode;
     EXPECT_EQ(gltang_type_registry_add(registry, &d, &fussy), GLTANG_OK);
   }
 }
@@ -401,59 +418,51 @@ TEST(SnapshotTypes, ATypeDeclaresBothHooksOrNeither) {
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "t";
-  d.byte_count = 16;
+  d.header.name = "t";
+  d.header.byte_count = 16;
   const GLTANG_Type * t = nullptr;
-  d.snapshot = acct_snapshot;
-  EXPECT_EQ(gltang_type_registry_add(r, &d, &t), GLTANG_ERR_INVALID) << "snapshot without restore";
-  d.snapshot = nullptr;
-  d.restore = acct_restore;
-  EXPECT_EQ(gltang_type_registry_add(r, &d, &t), GLTANG_ERR_INVALID) << "restore without snapshot";
-  d.snapshot = acct_snapshot;
+  d.header.encode = acct_encode;
+  EXPECT_EQ(gltang_type_registry_add(r, &d, &t), GLTANG_ERR_INVALID) << "encode without decode";
+  d.header.encode = nullptr;
+  d.header.decode = acct_decode;
+  EXPECT_EQ(gltang_type_registry_add(r, &d, &t), GLTANG_ERR_INVALID) << "decode without encode";
+  d.header.encode = acct_encode;
   EXPECT_EQ(gltang_type_registry_add(r, &d, &t), GLTANG_OK);
   gltang_type_registry_release(r);
 }
 
-TEST(SnapshotTypes, TheHooksAndInspectArePartOfTheTableAndAnOlderDescriptorHashesAsBefore) {
+TEST(SnapshotTypes, TheHooksAndInspectArePartOfTheTableAsWhetherTheyAreThereAndNeverAsAddresses) {
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.byte_count = 16;
+  d.header.byte_count = 16;
   const GLTANG_Type * none = nullptr;
   const GLTANG_Type * hooks = nullptr;
   const GLTANG_Type * view = nullptr;
-  const GLTANG_Type * older = nullptr;
-  d.name = "none";
+  const GLTANG_Type * other_hooks = nullptr;
+  d.header.name = "none";
   ASSERT_EQ(gltang_type_registry_add(r, &d, &none), GLTANG_OK);
-  // The same declaration sized for the descriptor before this story, in another registry (the name is part of the
-  // hash): it hashes as `none` does.
+  d.header.name = "hooks";
+  d.header.encode = acct_encode;
+  d.header.decode = acct_decode;
+  ASSERT_EQ(gltang_type_registry_add(r, &d, &hooks), GLTANG_OK);
+  // The same declaration with other functions, in another registry (the name is part of the hash): the same hash.
   GLTANG_TypeRegistry * r2 = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r2), GLTANG_OK);
-  GLTANG_TypeDescriptor old = d;
-  old.size = offsetof(GLTANG_TypeDescriptor, snapshot);
-  old.snapshot = acct_snapshot;  // past the size: never read
-  ASSERT_EQ(gltang_type_registry_add(r2, &old, &older), GLTANG_OK);
-  d.name = "hooks";
-  d.snapshot = acct_snapshot;
-  d.restore = acct_restore;
-  ASSERT_EQ(gltang_type_registry_add(r, &d, &hooks), GLTANG_OK);
-  d.name = "view";
-  d.snapshot = nullptr;
-  d.restore = nullptr;
-  d.inspect = acct_inspect;
+  d.header.encode = fussy_encode;
+  d.header.decode = fussy_decode;
+  ASSERT_EQ(gltang_type_registry_add(r2, &d, &other_hooks), GLTANG_OK);
+  d.header.name = "view";
+  d.header.encode = nullptr;
+  d.header.decode = nullptr;
+  d.table.inspect = acct_inspect;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &view), GLTANG_OK);
-  EXPECT_EQ(gltang_type_table_hash(none), gltang_type_table_hash(older));
+  EXPECT_EQ(gltang_type_table_hash(hooks), gltang_type_table_hash(other_hooks));
   EXPECT_NE(gltang_type_table_hash(none), gltang_type_table_hash(hooks));
   EXPECT_NE(gltang_type_table_hash(none), gltang_type_table_hash(view));
   EXPECT_NE(gltang_type_table_hash(hooks), gltang_type_table_hash(view));
   gltang_type_registry_release(r);
   gltang_type_registry_release(r2);
-}
-
-TEST(SnapshotTypes, TheReaderAndWriterRefuseWhatTheyCannotDo) {
-  EXPECT_EQ(gltang_snapshot_write(nullptr, "x", 1), GLTANG_ERR_INVALID);
-  EXPECT_EQ(gltang_snapshot_read(nullptr, nullptr, 0), GLTANG_ERR_INVALID);
-  EXPECT_EQ(gltang_snapshot_remaining(nullptr), 0u);
 }
 
 // ---------------------------------------------------------------------------
@@ -672,7 +681,7 @@ TEST(SnapshotRefusals, RawBytesWithNoHookRefuseTheTakeNamingTheType) {
   }
 }
 
-TEST(SnapshotRefusals, ASnapshotHookThatAnswersFalseRefusesTheTakeAndTheNextTakeForgetsIt) {
+TEST(SnapshotRefusals, AnEncodeThatRefusesRefusesTheTakeAndTheNextTakeForgetsIt) {
   Compiled compiled(USE "f = s.fussy(-1); i = 0; while (i < 30) { i += 1; } f = s.fussy(1); while (true) { i += 1; }");
   Kit kit;
   Context context(compiled.program, paced(20));
@@ -800,7 +809,7 @@ TEST(SnapshotRefusals, AnotherVersionOrAnotherTableOfTheSameNameIsRefused) {
   }
 }
 
-TEST(SnapshotRefusals, ARestoreHookThatFailsOrLeavesBytesUnreadIsRefusedAndNothingIsFinalized) {
+TEST(SnapshotRefusals, ADecodeThatRefusesIsRefusedAndNothingIsFinalized) {
   for (int mode : {1, 2, 3, 0}) {
     Kit dst;
     dst.restore_mode = mode;
@@ -832,6 +841,7 @@ TEST(SnapshotRefusals, ASuccessfulRestoreForgetsTheRefusalOfAnEarlierOne) {
   ASSERT_EQ(gltang_snapshot_take(src.execution, &snapshot), GLTANG_OK);
   Kit::Options o;
   o.acct_version = 2;
+  o.only_acct = true;
   Kit wrong(o);
   Kit right;
   {
@@ -914,18 +924,24 @@ TEST(SnapshotDebugger, AnInstanceShowsItsTypesViewOrItsSlotsAndRunsNoOtherHostCo
 }
 
 TEST(SnapshotDebugger, AWeakSlotShowsItsTargetAndNullOnceItIsCleared) {
+  // With the heap's weak poison on, a weak slot's word in memory is masked, so only a view that reads it through the
+  // heap shows the target (and the cleared mark as null).
   Compiled compiled(USE "k = s.box(3); l = s.link(k); i = 0; while (i < 30) { i += 1; } k = null; s.collect(); while (true) { i += 1; }");
   ASSERT_TRUE(compiled.ok());
-  Kit kit;
-  Context context(compiled.program, paced(20));
-  install(context, kit);
-  context.execute();
-  ASSERT_TRUE(context.paused());
-  EXPECT_EQ(shown(globals(context), "l"), "Custom: link [Custom: box [3]]");
-  ASSERT_FALSE(context.finished_after_raising(5000));
-  ASSERT_TRUE(context.paused());
-  EXPECT_EQ(shown(globals(context), "l"), "Custom: link [null]");
-  kit.context = nullptr;
+  for (int poison : {0, 1}) {
+    Kit kit;
+    Config config = paced(20);
+    config.weak_poison = poison;
+    Context context(compiled.program, config);
+    install(context, kit);
+    context.execute();
+    ASSERT_TRUE(context.paused());
+    EXPECT_EQ(shown(globals(context), "l"), "Custom: link [Custom: box [3]]") << "poison " << poison;
+    ASSERT_FALSE(context.finished_after_raising(5000));
+    ASSERT_TRUE(context.paused());
+    EXPECT_EQ(shown(globals(context), "l"), "Custom: link [null]") << "poison " << poison;
+    kit.context = nullptr;
+  }
 }
 
 int main(int argc, char ** argv) {

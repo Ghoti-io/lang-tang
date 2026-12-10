@@ -80,6 +80,8 @@
 #include <ghoti.io/runtime-core/b/run.h>
 #include <ghoti.io/runtime-core/b/snapshot.h>
 #include <ghoti.io/runtime-heap/heap.h>
+#include <ghoti.io/runtime-heap/host.h>
+#include <ghoti.io/runtime-heap/weak.h>
 #include <ghoti.io/runtime-heap/image.h>
 #include <ghoti.io/runtime-heap/roots.h>
 #include <ghoti.io/runtime-heap/store.h>
@@ -88,6 +90,18 @@
 #include "../library/library_internal.h"
 #include "../library/types_internal.h"
 #include "string_layout.h"
+
+/**
+ * @brief The registries an execution has registered types of with its heap
+ *   (custom.c), each retained once for that: the heap reads a registered type
+ *   while it lives, so these are let go only by the execution's key
+ *   destructor, never by an early gltang_execution_destroy.
+ */
+typedef struct GLTANG_HeapRegistries {
+  size_t count;
+  size_t capacity;
+  GLTANG_TypeRegistry * items[];
+} GLTANG_HeapRegistries;
 
 /** @brief One output segment: bytes from `offset` carry `type`. */
 typedef struct GLTANG_OutputSegment {
@@ -113,6 +127,8 @@ typedef uint64_t GLTANG_Value;
  *   nnnn0001  integer, 60 bits signed; the rest are boxed
  *   ...b0010  boolean: 0x02 false, 0x12 true
  *   iiii0011  function value: the function index in the upper bits
+ *   00000100  never a value: GLTANG_V_WEAK_CLEARED, kept in a weak slot the
+ *             collector cleared (custom.c), and read as null
  *   ....1111  never a value: GLTANG_V_UNWIND (0x0F), and the word compiled
  *             code returns at a HALT (jit.h, the HALT's index above the tag)
  */
@@ -175,8 +191,7 @@ typedef enum {
   GLTANG_OBJ_TEMPLATE,      ///< A template: a pointer to its library member.
   GLTANG_OBJ_RNG,           ///< A random number generator, its state inline.
   GLTANG_OBJ_CUSTOM,        ///< An instance of a host-defined type (custom.c).
-  GLTANG_OBJ_PENDING,       ///< A guest call a host callback asked for (pending.c): never a language value.
-  GLTANG_OBJ_WEAK           ///< The cell of an instance's weak slot (handle.c): never a language value.
+  GLTANG_OBJ_PENDING        ///< A guest call a host callback asked for (pending.c): never a language value.
 } GLTANG_ObjectKind;
 
 typedef struct GLTANG_IntegerObject {
@@ -277,20 +292,23 @@ typedef struct GLTANG_RngObject {
 } GLTANG_RngObject;
 
 /**
- * @brief An instance of a host-defined type (type.h): its type, then
- *   `slot_count` value slots, then the type's raw bytes.
+ * @brief An instance of a host-defined type (type.h): runtime-heap's host
+ *   instance (`ghoti.io/runtime-heap/host.h`), the same object every engine's
+ *   instances are.
  *
- * The heap type traces the slots from the count in this header, so a module
- * writes no trace function (AD-11). Raw bytes are never traced. The payload is
- * zero-filled when it is made: every slot null, every byte zero.
+ * `engine_word` is the object kind (GLTANG_OBJ_CUSTOM), first as every object's
+ * kind is, and `engine_flags` the GLTANG_CUSTOM_FLAG_* bits. `type` is the
+ * GLTANG_Type's `heap_header` (gltang_custom_type), registered with the heap
+ * when the registry was attached, and NULL once the instance is finalized or
+ * while a restore has not typed it. Its value words follow the header, placed
+ * by runtime-core's slot placement (strong slots first, then the weak ones as
+ * the weak range), then the raw bytes. The heap's hooks trace the strong slots
+ * from the counts in the header, so a module writes no trace function
+ * (AD-11); the weak slots are the heap's weak range, and the raw bytes are
+ * never traced. The payload is zero-filled when it is made: every slot null,
+ * every byte zero.
  */
-typedef struct GLTANG_CustomObject {
-  uint32_t kind;
-  uint16_t slot_count;          ///< The type's, copied: what the trace reads (at most GLTANG_TYPE_SLOTS_MAX, which fits).
-  uint16_t flags;               ///< GLTANG_CUSTOM_FLAG_*: per instance, never traced.
-  const GLTANG_Type * type;     ///< Held by a registry the execution retains.
-  GLTANG_Value slots[];         ///< Traced; then the raw bytes.
-} GLTANG_CustomObject;
+typedef GRHEAP_HostInstance GLTANG_CustomObject;
 
 /**
  * @brief A suspended host callback: what the engine keeps while the guest call it
@@ -334,29 +352,26 @@ typedef struct GLTANG_PendingObject {
 #define GLTANG_CUSTOM_FLAG_VALUE 0x2u
 
 /**
- * @brief The cell of an instance's weak slot (type.h, "The collector model").
- *
- * The heap has one weak cell per heap type, at a fixed offset, and every
- * instance shares one heap type, so a weak slot cannot be a slot of the
- * instance: it is a strong slot holding this object, whose heap type
- * (gltang_type_weak_cell) declares `target` its weak cell. The instance's trace
- * reports the slot, which keeps the cell alive, and never the cell's target. The
- * collector clears `target` (to 0, null) when nothing else holds it, after
- * marking and before the sweep; an immediate (a boolean, a function) is never
- * cleared. `target` is written with grheap_store_word.
+ * @brief What the engine stores into a weak slot whose target the collector
+ *   cleared (custom.c, the weak range's `cleared` hook): an immediate with a
+ *   tag no language value has, so the heap neither traces nor clears it, and
+ *   a cleared slot is told from one never set. Read as null.
  */
-typedef struct GLTANG_WeakCell {
-  uint32_t kind;
-  uint32_t flags;               ///< GLTANG_WEAK_FLAG_*.
-  GLTANG_Value target;          ///< The weak slot: an encoded value, at an 8-byte-aligned offset.
-} GLTANG_WeakCell;
+#define GLTANG_V_WEAK_CLEARED ((GLTANG_Value)0x4u)
 
-/** @brief GLTANG_WeakCell::flags: a heap object was stored, so a null `target` means the collector cleared it, not that it was never set. */
-#define GLTANG_WEAK_FLAG_HAD_TARGET 0x1u
-
-/** @brief Where an instance's raw bytes start. */
+/** @brief Where an instance's raw bytes start: after its value words. */
 static inline unsigned char * gltang_custom_bytes(GLTANG_CustomObject * object) {
-  return (unsigned char *)(void *)&object->slots[object->slot_count];
+  return (unsigned char *)(void *)&grheap_host_instance_words(object)[object->slot_count];
+}
+
+/** @brief An instance's type; NULL once it is finalized, or while a restore has not typed it. */
+static inline const GLTANG_Type * gltang_custom_type(const GLTANG_CustomObject * object) {
+  return gltang_type_of_header(object->type);
+}
+
+/** @brief The word of slot `index` (below the slot count) of an instance of `type`: at its place. */
+static inline GLTANG_Value * gltang_custom_slot(GLTANG_CustomObject * object, const GLTANG_Type * type, size_t index) {
+  return (GLTANG_Value *)&grheap_host_instance_words(object)[gltang_type_slot_place(type, index)];
 }
 
 static inline uint32_t gltang_object_kind(GLTANG_Value v) {
@@ -631,6 +646,7 @@ struct GLTANG_Execution {
   size_t sink_delivered;        ///< Bytes of the main output already given to the sink.
   char * snapshot_refused_name; ///< The type the last take or restore refused for, or NULL: what gltang_snapshot_refused_type_name answers. Allocated at the refusal (a pointer, not a buffer: the execution stays inside the allocator's per-thread cache size), freed at the next take or restore and at destroy.
   uint32_t snapshot_refused_version;
+  GLTANG_HeapRegistries * heap_registries; ///< The registries whose types are registered with the heap (custom.c), each retained once for it; released by the key destructor only, as late as the engine can, since the heap keeps those types while it lives. NULL until the first attach.
   uint64_t generators;          ///< Generators this execution has made: the next one takes draw `1 + generators` of the context's seed (draw 0 is the engine's hash seed). In a snapshot.
   const char * name;            ///< The main template's name, for the error list; NULL for the default.
   char * name_storage;          ///< Owns `name`.
@@ -777,6 +793,9 @@ GLTANG_Status gltang_vm_native_poll_as(GLTANG_Execution * exec, GLTANG_NativeId 
 /** @brief Allocates a heap object of `bytes`; maps the failure to a status. */
 GLTANG_Status gltang_vm_alloc(GLTANG_Execution * exec, const GRHEAP_Type * type, size_t bytes, void ** out);
 
+/** @brief The status of an allocation the heap answered `r` for (a host instance's, custom.c), as gltang_vm_alloc maps it: a refusal by the memory budget goes through its poll. */
+GLTANG_Status gltang_vm_alloc_status(GLTANG_Execution * exec, GRHEAP_Result r);
+
 /** @brief Keeps a value alive until the matching pop. */
 bool gltang_vm_temp_push(GLTANG_Execution * exec, GLTANG_Value v);
 void gltang_vm_temp_pop(GLTANG_Execution * exec);
@@ -820,9 +839,6 @@ extern const GRHEAP_Type gltang_type_library;
 extern const GRHEAP_Type gltang_type_native;
 extern const GRHEAP_Type gltang_type_template;
 extern const GRHEAP_Type gltang_type_rng;
-extern const GRHEAP_Type gltang_type_custom;
-extern const GRHEAP_Type gltang_type_custom_final;
-extern const GRHEAP_Type gltang_type_weak_cell;
 extern const GRHEAP_Type gltang_type_pending;
 
 /**
@@ -867,7 +883,7 @@ static inline bool gltang_vm_is_copied(GLTANG_Value v) {
   }
   const uint32_t kind = *(const uint32_t *)(const void *)(uintptr_t)v;
   return kind == GLTANG_OBJ_ARRAY || kind == GLTANG_OBJ_MAP ||
-         (kind == GLTANG_OBJ_CUSTOM && (((const GLTANG_CustomObject *)(const void *)(uintptr_t)v)->flags & GLTANG_CUSTOM_FLAG_VALUE) != 0);
+         (kind == GLTANG_OBJ_CUSTOM && (((const GLTANG_CustomObject *)(const void *)(uintptr_t)v)->engine_flags & GLTANG_CUSTOM_FLAG_VALUE) != 0);
 }
 int64_t gltang_vm_int(GLTANG_Value v);
 double gltang_vm_float(GLTANG_Value v);
@@ -1151,13 +1167,19 @@ bool gltang_vm_type_attached(const GLTANG_Execution * exec, const GLTANG_Type * 
 
 /**
  * @brief A new instance of `type`, zero-filled; a failure value when it cannot be made. A GC point.
- *   An instance of a type with a finalizer is of gltang_type_custom_final and takes a reference to
- *   the type's registry, which its destroy hook lets go after the finalizer.
+ *   It is made as the type's own heap type; an instance of a type with a finalizer takes a reference
+ *   to the type's registry, which the finalizer's trampoline lets go after the host's finalizer.
  */
 GLTANG_Value gltang_vm_make_custom(GLTANG_Execution * exec, const GLTANG_Type * type);
 
-/** @brief The finalizable heap type's destroy hook: runs the type's finalizer on the bytes, then lets the registry go. Plain C. */
-void gltang_vm_custom_destroy(void * payload);
+/** @brief The heap type an image names `name` by, among the execution's attached types; NULL (and the refusal recorded) for none, or for another table. */
+const GRHEAP_Type * gltang_vm_custom_resolve(GLTANG_Execution * exec, const char * name);
+
+/** @brief Whether `name` is the name of a host instance heap type (the prefix every per-type heap type has). */
+bool gltang_vm_custom_heap_name(const char * name);
+
+/** @brief The execution a take or restore is running for, on this thread: what the snapshot trampolines name a refusal in. Set and cleared by snapshot.c. */
+void gltang_vm_custom_snapshot_scope(GLTANG_Execution * exec);
 
 /**
  * @brief The copy of an instance of a value type by its type's `copy` operation (type.h), through the
@@ -1166,12 +1188,6 @@ void gltang_vm_custom_destroy(void * payload);
  *   held across it by the caller's temporaries as well as by the bracket.
  */
 GLTANG_Value gltang_vm_custom_host_copy(GLTANG_Execution * exec, GLTANG_Value v, bool * declined);
-
-/**
- * @brief A new weak cell holding `target` (any value a weak slot accepts) and `flags`; a failure
- *   value when it cannot be made. A GC point: `target` is held across the allocation here.
- */
-GLTANG_Value gltang_vm_weak_cell_make(GLTANG_Execution * exec, GLTANG_Value target, uint32_t flags);
 
 /**
  * @brief A binary operator or comparison with a custom operand, by the
@@ -1236,7 +1252,7 @@ GLTANG_Value gltang_vm_custom_slice(GLTANG_Execution * exec, GLTANG_Value v, GLT
  */
 static inline bool gltang_vm_stands_for_error(GLTANG_Value v) {
   return gltang_v_is_kind(v, GLTANG_OBJ_ERROR) ||
-         (gltang_v_is_custom(v) && (gltang_vm_custom(v)->flags & GLTANG_CUSTOM_FLAG_ERROR) != 0);
+         (gltang_v_is_custom(v) && (gltang_vm_custom(v)->engine_flags & GLTANG_CUSTOM_FLAG_ERROR) != 0);
 }
 
 /** @brief `iterator_begin` of custom `v`: the iterator it answers, or the language's `Not supported` (an error value), or an error it answered. A GC point. */
@@ -1333,11 +1349,6 @@ GRHEAP_Result gltang_vm_image_get_member(const GLTANG_Execution * exec, GRHEAP_I
 /** @brief A host-defined type in an image, by name, version and table hash (custom.c); a refusal is recorded by name. */
 GRHEAP_Result gltang_vm_image_put_type(GLTANG_Execution * exec, const GLTANG_Type * type, GRHEAP_ImageWriter * w);
 GRHEAP_Result gltang_vm_image_get_type(GLTANG_Execution * exec, GRHEAP_ImageReader * r, const GLTANG_Type ** out);
-
-/** @brief The custom heap type's snapshot hook: refuses, and records the type (snapshot.c reads it). */
-GRHEAP_Result gltang_vm_custom_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * writer);
-GRHEAP_Result gltang_vm_custom_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, void * user);
-GRHEAP_Result gltang_vm_custom_final_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, void * user);
 
 // ---------------------------------------------------------------------------
 // The execution (execution.c) and the resolver (resolve.c)

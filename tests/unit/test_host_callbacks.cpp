@@ -105,9 +105,9 @@ TEST(HandleLabels, ANoGcFunctionNeverCollectsUnderTortureAndAMayGcOneThatAllocat
   GLTANG_TypeRegistry * registry = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
   GLTANG_TypeDescriptor descriptor = GLTANG_TYPE_DESCRIPTOR_INIT;
-  descriptor.name = "probe_type";
-  descriptor.slot_count = 2;
-  descriptor.byte_count = 8;
+  descriptor.header.name = "probe_type";
+  descriptor.header.slot_count = 2;
+  descriptor.header.byte_count = 8;
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(registry, &descriptor, &type), GLTANG_OK);
   ASSERT_EQ(gltang_execution_attach_types(context.execution, registry), GLTANG_OK);

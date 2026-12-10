@@ -4,11 +4,12 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -371,7 +371,6 @@
-   // same table (operations, continuations, collector members, hooks).
-   const GLTANG_Type * type = attached_type(exec, name, facts.version);
-   if (!type || type->table_hash != facts.table_hash) {
--    refuse_for(exec, NULL, name, facts.version);
-     return GRHEAP_ERR_INVALID;
+@@ -405,7 +405,7 @@
+   // (operations, continuations, collector members, hooks): any other is refused, and named.
+   const GLTANG_Type * type = attached_type(exec, at, (uint32_t)version);
+   if (!type || type->table_hash != hash) {
+-    refuse_for(exec, NULL, at, (uint32_t)version);
++    /* planted: the refusal names nothing */
+     return NULL;
    }
-   *out = type;
+   return gltang_type_heap_type(type);

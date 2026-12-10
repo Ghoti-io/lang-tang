@@ -1,27 +1,34 @@
-# 294 the heap type of every instance has the destroy hook
-# defect: an instance of a type with no finalizer runs the hook too, which lets go of a registry reference it never took
+# 294 a plain type given the finalizer hook
+# defect: every host type's heap type has the destroy hook and the finalizer trampoline, so a plain instance's death lets go of a registry reference it never took
 # caught by: the declared-nothing counting test (no registry freed, no destroy hook run) (testCustom_collector)
 #
---- a/src/vm/value.c
-+++ b/src/vm/value.c
-@@ -81,7 +81,7 @@
-   }
- }
- 
--const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, gltang_vm_custom_restore, &gltang_codec);
-+const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, gltang_vm_custom_destroy, NULL, gltang_vm_custom_snapshot, gltang_vm_custom_restore, &gltang_codec); /* planted */
- 
- // An instance of a type with a finalizer: the same layout, trace and image
- // hook, and a destroy hook that runs the finalizer (custom.c). A type of its
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -212,7 +212,9 @@
-     // holds no registry.
-     return;
-   }
--  type->descriptor.finalizer(type->descriptor.user, gltang_custom_bytes(custom), type->descriptor.byte_count);
-+  if (type->descriptor.finalizer) {
-+    type->descriptor.finalizer(type->descriptor.user, gltang_custom_bytes(custom), type->descriptor.byte_count);
+@@ -236,7 +236,7 @@
+   // wrapped so that the registry reference an instance holds is let go after it; the snapshot hooks are wrapped for
+   // every type with raw bytes, so that a refusal (bytes with no `encode`, a hook that refuses) names the type.
+   type->heap_header = type->header;
+-  type->heap_header.finalizer = type->header.finalizer ? gltang_type_finalize_trampoline : NULL;
++  type->heap_header.finalizer = gltang_type_finalize_trampoline; /* planted: every type */
+   type->heap_header.encode = type->header.byte_count ? gltang_type_encode_trampoline : NULL;
+   type->heap_header.decode = type->header.byte_count ? gltang_type_decode_trampoline : NULL;
+   // The heap type of its instances, one per type: an image records an instance's heap type by name, so the name
+@@ -244,7 +244,7 @@
+   // (gltang_vm_custom_resolve). Nothing else about it differs between types but the destroy hook and the weak spec.
+   snprintf(type->heap_name, sizeof type->heap_name, HEAP_NAME_PREFIX "%016llx %lu %s", (unsigned long long)type->table_hash,
+            (unsigned long)type->header.version, type->name);
+-  const GRHEAP_Type made = GRHEAP_HOST_INSTANCE_TYPE(type->heap_name, &gltang_codec, type->finalizable,
++  const GRHEAP_Type made = GRHEAP_HOST_INSTANCE_TYPE(type->heap_name, &gltang_codec, true,
+                                                      type->weak_count ? &gltang_custom_weak_spec : NULL);
+   type->heap_type = made;
+ }
+@@ -281,7 +281,9 @@
+   // touched and nothing is allocated in it. The host's finalizer is given the type as the host declared it (its
+   // `user`) and the bytes, never the instance.
+   const GLTANG_Type * type = gltang_type_of_header(header);
+-  type->header.finalizer(&type->header, bytes, byte_count);
++  if (type->header.finalizer) {
++    type->header.finalizer(&type->header, bytes, byte_count);
 +  }
    // Last: the registry holds the type, its descriptor and the module the finalizer is in. This can be the last
    // reference, which frees the registry with the process allocator it was made with.

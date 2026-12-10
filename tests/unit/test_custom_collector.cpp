@@ -65,6 +65,7 @@ struct Probe {
   std::vector<void *> final_bytes;
   std::vector<size_t> final_sizes;
   std::vector<uint64_t> final_freed;   ///< gltang_vm_test_registries_freed() when each ran.
+  std::vector<const GRCORE_HostType *> final_types;   ///< The type each was given.
   // vcopy's `copy`: 0 a new instance (its tag plus 1000), 1 `self`, 2 an instance of another type, 3 an error, 4 a decline.
   int copy_mode = 0;
   int copy_calls = 0;
@@ -80,14 +81,15 @@ Probe * probe_of(void * user) {
   return static_cast<Probe *>(user);
 }
 
-void finalize(void * user, void * bytes, size_t byte_count) {
-  Probe * p = probe_of(user);
+void finalize(const GRCORE_HostType * type, void * bytes, size_t byte_count) {
+  Probe * p = probe_of(type->user);
   int64_t tag = 0;
   std::memcpy(&tag, bytes, sizeof tag);
   p->final_tags.push_back(tag);
   p->final_bytes.push_back(bytes);
   p->final_sizes.push_back(byte_count);
   p->final_freed.push_back(gltang_vm_test_registries_freed());
+  p->final_types.push_back(type);
 }
 
 int64_t tag_of(GLTANG_NativeCall * call, GLTANG_Handle h) {
@@ -135,73 +137,73 @@ const uint32_t point_weak[] = {2};
 Probe::Probe() {
   EXPECT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "node";
-  d.slot_count = 3;
-  d.byte_count = 8;
-  d.thread_safe = true;
-  d.user = this;
-  d.weak_slots = node_weak;
-  d.weak_slot_count = 2;
+  d.header.name = "node";
+  d.header.slot_count = 3;
+  d.header.byte_count = 8;
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  d.header.user = this;
+  d.header.weak_slots = node_weak;
+  d.header.weak_slot_count = 2;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &node), GLTANG_OK);
   GLTANG_TypeDescriptor r = GLTANG_TYPE_DESCRIPTOR_INIT;
-  r.name = "res";
-  r.byte_count = 16;
-  r.thread_safe = true;
-  r.user = this;
-  r.finalizer = finalize;
-  r.negate = res_negate;
+  r.header.name = "res";
+  r.header.byte_count = 16;
+  r.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  r.header.user = this;
+  r.header.finalizer = finalize;
+  r.table.negate = res_negate;
   EXPECT_EQ(gltang_type_registry_add(registry, &r, &res), GLTANG_OK);
   GLTANG_TypeDescriptor v = GLTANG_TYPE_DESCRIPTOR_INIT;
-  v.name = "point";
-  v.slot_count = 3;
-  v.byte_count = 8;
-  v.thread_safe = true;
-  v.user = this;
-  v.copy_semantics = GLTANG_COPY_VALUE;
-  v.weak_slots = point_weak;
-  v.weak_slot_count = 1;
+  v.header.name = "point";
+  v.header.slot_count = 3;
+  v.header.byte_count = 8;
+  v.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  v.header.user = this;
+  v.header.flags |= GRCORE_HOST_TYPE_VALUE;
+  v.header.weak_slots = point_weak;
+  v.header.weak_slot_count = 1;
   EXPECT_EQ(gltang_type_registry_add(registry, &v, &point), GLTANG_OK);
   GLTANG_TypeDescriptor c = GLTANG_TYPE_DESCRIPTOR_INIT;
-  c.name = "vcopy";
-  c.slot_count = 1;
-  c.byte_count = 8;
-  c.thread_safe = true;
-  c.user = this;
-  c.copy_semantics = GLTANG_COPY_VALUE;
-  c.copy = vcopy_copy;
-  c.finalizer = finalize;
+  c.header.name = "vcopy";
+  c.header.slot_count = 1;
+  c.header.byte_count = 8;
+  c.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  c.header.user = this;
+  c.header.flags |= GRCORE_HOST_TYPE_VALUE;
+  c.table.copy = vcopy_copy;
+  c.header.finalizer = finalize;
   EXPECT_EQ(gltang_type_registry_add(registry, &c, &vcopy), GLTANG_OK);
   GLTANG_TypeDescriptor dc = c;
-  dc.name = "dcopy";
-  dc.finalizer = nullptr;
+  dc.header.name = "dcopy";
+  dc.header.finalizer = nullptr;
   EXPECT_EQ(gltang_type_registry_add(registry, &dc, &dcopy), GLTANG_OK);
   GLTANG_TypeDescriptor n = GLTANG_TYPE_DESCRIPTOR_INIT;
-  n.name = "plain";
-  n.slot_count = 2;
-  n.byte_count = 8;
-  n.thread_safe = true;
-  n.user = this;
+  n.header.name = "plain";
+  n.header.slot_count = 2;
+  n.header.byte_count = 8;
+  n.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  n.header.user = this;
   EXPECT_EQ(gltang_type_registry_add(registry, &n, &plain), GLTANG_OK);
   GLTANG_TypeDescriptor b = GLTANG_TYPE_DESCRIPTOR_INIT;
-  b.name = "bare";
-  b.slot_count = 1;
-  b.thread_safe = true;
-  b.user = this;
+  b.header.name = "bare";
+  b.header.slot_count = 1;
+  b.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  b.header.user = this;
   EXPECT_EQ(gltang_type_registry_add(registry, &b, &bare), GLTANG_OK);
   GLTANG_TypeDescriptor g = GLTANG_TYPE_DESCRIPTOR_INIT;
-  g.name = "bigv";
-  g.slot_count = 1;
-  g.byte_count = 65536;
-  g.thread_safe = true;
-  g.user = this;
-  g.copy_semantics = GLTANG_COPY_VALUE;
+  g.header.name = "bigv";
+  g.header.slot_count = 1;
+  g.header.byte_count = 65536;
+  g.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  g.header.user = this;
+  g.header.flags |= GRCORE_HOST_TYPE_VALUE;
   EXPECT_EQ(gltang_type_registry_add(registry, &g, &bigv), GLTANG_OK);
   GLTANG_TypeDescriptor w = GLTANG_TYPE_DESCRIPTOR_INIT;
-  w.name = "wide";
-  w.slot_count = 4000;
-  w.thread_safe = true;
-  w.user = this;
-  w.copy_semantics = GLTANG_COPY_VALUE;
+  w.header.name = "wide";
+  w.header.slot_count = 4000;
+  w.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  w.header.user = this;
+  w.header.flags |= GRCORE_HOST_TYPE_VALUE;
   EXPECT_EQ(gltang_type_registry_add(registry, &w, &wide), GLTANG_OK);
 }
 
@@ -296,6 +298,20 @@ bool n_refusedalloc(GLTANG_NativeCall * call, void * u) {
   GRHEAP_Stats before, after;
   EXPECT_EQ(grheap_stats(probe_of(u)->context->heap, &before), GRHEAP_OK);
   EXPECT_EQ(gltang_handle_custom_slot_set(call, o, static_cast<size_t>(gltang_handle_integer(call, i)), v), GLTANG_ERR_INVALID);
+  EXPECT_EQ(grheap_stats(probe_of(u)->context->heap, &after), GRHEAP_OK);
+  gltang_call_return_integer(call, static_cast<int64_t>(after.allocations - before.allocations));
+  return true;
+}
+
+/// setalloc(o, i, v): sets slot i of o to v, which must be accepted, and answers how many heap objects it allocated.
+bool n_setalloc(GLTANG_NativeCall * call, void * u) {
+  GLTANG_Handle o, i, v;
+  if (!arg(call, 0, &o) || !arg(call, 1, &i) || !arg(call, 2, &v)) {
+    return false;
+  }
+  GRHEAP_Stats before, after;
+  EXPECT_EQ(grheap_stats(probe_of(u)->context->heap, &before), GRHEAP_OK);
+  EXPECT_EQ(gltang_handle_custom_slot_set(call, o, static_cast<size_t>(gltang_handle_integer(call, i)), v), GLTANG_OK);
   EXPECT_EQ(grheap_stats(probe_of(u)->context->heap, &after), GRHEAP_OK);
   gltang_call_return_integer(call, static_cast<int64_t>(after.allocations - before.allocations));
   return true;
@@ -472,18 +488,17 @@ bool n_same(GLTANG_NativeCall * call, void *) {
   return true;
 }
 
-/// cellid(o, i): the stable ID of weak slot i's cell, 0 when it has none; alive(n): whether that object lives.
-bool n_cellid(GLTANG_NativeCall * call, void * u) {
+/// weakword(o, i): weak slot i's word as it is in the instance's memory, loaded and not read through the heap
+/// (masked under the weak-slot poison arm), as an integer: 0 for a slot never set or emptied, the cleared mark (4) for
+/// one the collector cleared with the poison arm off. alive(n): whether that object lives.
+bool n_weakword(GLTANG_NativeCall * call, void *) {
   GLTANG_Handle o, i;
   if (!arg(call, 0, &o) || !arg(call, 1, &i)) {
     return false;
   }
-  void * cell = gltang_vm_test_weak_cell(call, o, static_cast<size_t>(gltang_handle_integer(call, i)));
-  uint64_t id = 0;
-  if (cell) {
-    EXPECT_EQ(grheap_id_of(probe_of(u)->context->heap, cell, &id), GRHEAP_OK);
-  }
-  gltang_call_return_integer(call, static_cast<int64_t>(id));
+  const uint64_t word = gltang_vm_test_weak_word(call, o, static_cast<size_t>(gltang_handle_integer(call, i)));
+  // Small enough for an integer: only whether it is 0, or the mark, is asked.
+  gltang_call_return_integer(call, word == 0 ? 0 : word == 4u ? 4 : 1);
   return true;
 }
 
@@ -680,10 +695,10 @@ Out run(const std::string & source, Probe & probe, const Config & config = Confi
     EXPECT_EQ(gltang_library_create("c", &c), GLTANG_OK);
     struct { const char * name; GLTANG_NativeFn fn; } natives[] = {
       {"node", n_node}, {"res", n_res}, {"point", n_point}, {"vcopy", n_vcopy}, {"dcopy", n_dcopy}, {"plain", n_plain}, {"bare", n_bare}, {"bigv", n_bigv}, {"wide", n_wide}, {"nulls", n_nulls},
-      {"push", n_push}, {"mset", n_mset}, {"setonly", n_setonly}, {"refusedalloc", n_refusedalloc}, {"addr", n_addr},
+      {"push", n_push}, {"mset", n_mset}, {"setonly", n_setonly}, {"refusedalloc", n_refusedalloc}, {"setalloc", n_setalloc}, {"addr", n_addr},
       {"failmake", n_failmake}, {"set", n_set}, {"setinner", n_setinner}, {"get", n_get}, {"cleared", n_cleared}, {"tag", n_tag},
       {"settag", n_settag}, {"mark", n_mark}, {"marked", n_marked}, {"collect", n_collect}, {"finals", n_finals},
-      {"id", n_id}, {"fromid", n_fromid}, {"ihash", n_ihash}, {"same", n_same}, {"cellid", n_cellid},
+      {"id", n_id}, {"fromid", n_fromid}, {"ihash", n_ihash}, {"same", n_same}, {"weakword", n_weakword},
       {"alive", n_alive}, {"pins", n_pins}, {"opbytes", n_opbytes}, {"slotbytes", n_slotbytes},
       {"bytesptr", n_bytesptr}, {"freed", n_freed},
     };
@@ -745,11 +760,15 @@ Config forced_torture() {
   return c;
 }
 
-/// The instruments the collector tests run under, each in turn: plain, torture with verify, and the moving stack.
+/// The instruments the collector tests run under, each in turn: plain, torture with verify, the moving stack, and
+/// torture with verify and the heap's weak-slot poison (a weak slot loaded rather than read through the heap reads a
+/// masked word, and one stored into a traced slot is a verify violation).
 std::vector<Config> collector_arms() {
-  std::vector<Config> arms(3);
+  std::vector<Config> arms(4);
   arms[1] = forced_torture();
   arms[2].moving_stack = 1;
+  arms[3] = forced_torture();
+  arms[3].weak_poison = 1;
   return arms;
 }
 
@@ -763,32 +782,15 @@ std::vector<Config> collector_arms() {
 
 namespace {
 
-/// The table hash as type.h states it for a descriptor that declares none of the collector's members, computed here
-/// without the engine: FNV-1a over the name, its length, the version, the counts, `thread_safe` and the operations.
-uint64_t reference_hash(const char * name, uint32_t version, uint32_t slots, uint32_t bytes, bool thread_safe, uint32_t operations) {
-  uint64_t h = UINT64_C(0xcbf29ce484222325);
-  auto fold = [&h](const void * p, size_t n) {
-    const unsigned char * b = static_cast<const unsigned char *>(p);
-    for (size_t i = 0; i < n; ++i) {
-      h ^= b[i];
-      h *= UINT64_C(0x100000001b3);
-    }
-  };
-  auto fold64 = [&fold](uint64_t v) {
-    unsigned char b[8];
-    for (size_t i = 0; i < 8; ++i) {
-      b[i] = static_cast<unsigned char>(v >> (8u * i));
-    }
-    fold(b, 8);
-  };
-  size_t length = std::strlen(name);
-  fold(name, length);
-  fold64(length);
-  fold64(version);
-  fold64(slots);
-  fold64(bytes);
-  fold64(thread_safe ? 1u : 0u);
-  fold64(operations);
+/// The table hash as type.h states it for a descriptor that declares none of the engine's own members: runtime-core's
+/// hash of the header and the operations, computed here without the engine.
+uint64_t reference_hash(const char * name, uint32_t version, uint32_t slots, uint32_t bytes, uint32_t flags) {
+  GRCORE_HostType header = GRCORE_HOST_TYPE_INIT(name, version);
+  header.slot_count = slots;
+  header.byte_count = bytes;
+  header.flags = flags;
+  uint64_t h = 0;
+  EXPECT_EQ(grcore_host_type_hash(&header, nullptr, 0, &h), GRCORE_OK);
   return h;
 }
 
@@ -796,9 +798,9 @@ uint64_t hash_of(const std::function<void(GLTANG_TypeDescriptor &)> & change, GL
   GLTANG_TypeRegistry * x = nullptr;
   EXPECT_EQ(gltang_type_registry_create(&x), GLTANG_OK);
   GLTANG_TypeDescriptor f = GLTANG_TYPE_DESCRIPTOR_INIT;
-  f.name = "h";
-  f.slot_count = 4;
-  f.byte_count = 8;
+  f.header.name = "h";
+  f.header.slot_count = 4;
+  f.header.byte_count = 8;
   change(f);
   const GLTANG_Type * t = nullptr;
   GLTANG_Result r = gltang_type_registry_add(x, &f, &t);
@@ -810,7 +812,7 @@ uint64_t hash_of(const std::function<void(GLTANG_TypeDescriptor &)> & change, GL
   return h;
 }
 
-void finalize_nothing(void *, void *, size_t) {
+void finalize_nothing(const GRCORE_HostType *, void *, size_t) {
 }
 
 GLTANG_OpStatus copy_nothing(GLTANG_NativeCall *, void *, GLTANG_Handle) {
@@ -821,57 +823,58 @@ GLTANG_OpStatus copy_nothing(GLTANG_NativeCall *, void *, GLTANG_Handle) {
 
 TEST(CollectorRegistry, ADescriptorThatDeclaresNothingNewHashesAsBeforeAndEachNewThingEntersTheHash) {
   const uint64_t h0 = hash_of([](GLTANG_TypeDescriptor &) {});
-  EXPECT_EQ(h0, reference_hash("h", 0, 4, 8, false, 0));
-  // Sized for the descriptor of the version before (story 9's last member): the same type.
-  EXPECT_EQ(hash_of([](GLTANG_TypeDescriptor & f) { f.size = offsetof(GLTANG_TypeDescriptor, copy_semantics); }), h0);
+  EXPECT_EQ(h0, reference_hash("h", 0, 4, 8, 0));
+  EXPECT_EQ(hash_of([](GLTANG_TypeDescriptor & f) { f.header.flags = GRCORE_HOST_TYPE_THREAD_SAFE; }),
+            reference_hash("h", 0, 4, 8, GRCORE_HOST_TYPE_THREAD_SAFE)) << "thread safety is runtime-core's";
   static const uint32_t w1[] = {1};
   static const uint32_t w2[] = {2};
   static const uint32_t w12[] = {1, 2};
-  static const uint32_t w21[] = {2, 1};
-  const uint64_t value = hash_of([](GLTANG_TypeDescriptor & f) { f.copy_semantics = GLTANG_COPY_VALUE; });
-  const uint64_t fin = hash_of([](GLTANG_TypeDescriptor & f) { f.finalizer = finalize_nothing; });
-  const uint64_t weak1 = hash_of([](GLTANG_TypeDescriptor & f) { f.weak_slots = w1; f.weak_slot_count = 1; });
-  const uint64_t weak2 = hash_of([](GLTANG_TypeDescriptor & f) { f.weak_slots = w2; f.weak_slot_count = 1; });
-  const uint64_t weak12 = hash_of([](GLTANG_TypeDescriptor & f) { f.weak_slots = w12; f.weak_slot_count = 2; });
-  const uint64_t weak21 = hash_of([](GLTANG_TypeDescriptor & f) { f.weak_slots = w21; f.weak_slot_count = 2; });
-  const uint64_t copying = hash_of([](GLTANG_TypeDescriptor & f) { f.copy_semantics = GLTANG_COPY_VALUE; f.copy = copy_nothing; });
+  const uint64_t value = hash_of([](GLTANG_TypeDescriptor & f) { f.header.flags |= GRCORE_HOST_TYPE_VALUE; });
+  const uint64_t fin = hash_of([](GLTANG_TypeDescriptor & f) { f.header.finalizer = finalize_nothing; });
+  const uint64_t weak1 = hash_of([](GLTANG_TypeDescriptor & f) { f.header.weak_slots = w1; f.header.weak_slot_count = 1; });
+  const uint64_t weak2 = hash_of([](GLTANG_TypeDescriptor & f) { f.header.weak_slots = w2; f.header.weak_slot_count = 1; });
+  const uint64_t weak12 = hash_of([](GLTANG_TypeDescriptor & f) { f.header.weak_slots = w12; f.header.weak_slot_count = 2; });
+  const uint64_t copying = hash_of([](GLTANG_TypeDescriptor & f) { f.header.flags |= GRCORE_HOST_TYPE_VALUE; f.table.copy = copy_nothing; });
   std::set<uint64_t> distinct = {h0, value, fin, weak1, weak2, weak12, copying};
   EXPECT_EQ(distinct.size(), 7u) << "each declared thing makes another type";
-  EXPECT_EQ(weak12, weak21) << "the weak slots are a set: their order is not a declaration";
+  EXPECT_EQ(value, reference_hash("h", 0, 4, 8, GRCORE_HOST_TYPE_VALUE)) << "copy semantics is runtime-core's";
   // Never an address: another finalizer, another copy function, the same hash.
-  EXPECT_EQ(hash_of([](GLTANG_TypeDescriptor & f) { f.finalizer = finalize; }), fin);
+  EXPECT_EQ(hash_of([](GLTANG_TypeDescriptor & f) { f.header.finalizer = finalize; }), fin);
   // An empty list with a pointer is no weak slot at all.
-  EXPECT_EQ(hash_of([](GLTANG_TypeDescriptor & f) { f.weak_slots = w1; f.weak_slot_count = 0; }), h0);
+  EXPECT_EQ(hash_of([](GLTANG_TypeDescriptor & f) { f.header.weak_slots = w1; f.header.weak_slot_count = 0; }), h0);
 }
 
 TEST(CollectorRegistry, RegistrationRefusesWhatTheModelCannotHold) {
   static const uint32_t past[] = {4};
   static const uint32_t twice[] = {1, 1};
   static const uint32_t five[] = {0, 1, 2, 3, 0};
+  static const uint32_t down[] = {2, 1};
   GLTANG_Result r = GLTANG_OK;
   auto refused = [&r](const std::function<void(GLTANG_TypeDescriptor &)> & change) {
     (void)hash_of(change, &r);
     return r == GLTANG_ERR_INVALID;
   };
-  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.weak_slots = past; f.weak_slot_count = 1; })) << "an index past the slots";
-  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.weak_slots = twice; f.weak_slot_count = 2; })) << "an index twice";
-  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.weak_slots = five; f.weak_slot_count = 5; })) << "more indices than slots";
-  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.weak_slots = nullptr; f.weak_slot_count = 1; })) << "a count with no list";
-  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.copy_semantics = 2u; })) << "a semantics that is neither";
-  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.copy = copy_nothing; })) << "a copy on a reference type";
-  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.copy_semantics = GLTANG_COPY_VALUE; f.finalizer = finalize_nothing; })) << "a value type with a finalizer and no copy";
+  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.header.weak_slots = past; f.header.weak_slot_count = 1; })) << "an index past the slots";
+  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.header.weak_slots = twice; f.header.weak_slot_count = 2; })) << "an index twice";
+  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.header.weak_slots = five; f.header.weak_slot_count = 5; })) << "more indices than slots";
+  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.header.weak_slots = nullptr; f.header.weak_slot_count = 1; })) << "a count with no list";
+  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.header.weak_slots = down; f.header.weak_slot_count = 2; })) << "indices not in increasing order";
+  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.header.flags = 0x4u; })) << "a flag that is neither thread safety nor value semantics";
+  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.header.byte_count = 0; f.header.finalizer = finalize_nothing; })) << "a finalizer with no raw bytes";
+  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.table.copy = copy_nothing; })) << "a copy on a reference type";
+  EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) { f.header.flags |= GRCORE_HOST_TYPE_VALUE; f.header.finalizer = finalize_nothing; })) << "a value type with a finalizer and no copy";
   EXPECT_TRUE(refused([](GLTANG_TypeDescriptor & f) {
     static const GLTANG_Continuation table[] = {{"k", nullptr}};
-    f.copy_semantics = GLTANG_COPY_VALUE;
-    f.copy = copy_nothing;
-    f.resumable_ops = 1u << GLTANG_TYPE_OP_COPY;
-    f.continuations = table;
-    f.continuation_count = 1;
+    f.header.flags |= GRCORE_HOST_TYPE_VALUE;
+    f.table.copy = copy_nothing;
+    f.table.resumable_ops = 1u << GLTANG_TYPE_OP_COPY;
+    f.table.continuations = table;
+    f.table.continuation_count = 1;
   })) << "a resumable copy";
   // Accepted: the same with the missing part, and a weak slot of every index.
-  EXPECT_FALSE(refused([](GLTANG_TypeDescriptor & f) { f.copy_semantics = GLTANG_COPY_VALUE; f.finalizer = finalize_nothing; f.copy = copy_nothing; }));
-  static const uint32_t all[] = {3, 0, 2, 1};
-  EXPECT_FALSE(refused([](GLTANG_TypeDescriptor & f) { f.weak_slots = all; f.weak_slot_count = 4; }));
+  EXPECT_FALSE(refused([](GLTANG_TypeDescriptor & f) { f.header.flags |= GRCORE_HOST_TYPE_VALUE; f.header.finalizer = finalize_nothing; f.table.copy = copy_nothing; }));
+  static const uint32_t all[] = {0, 1, 2, 3};
+  EXPECT_FALSE(refused([](GLTANG_TypeDescriptor & f) { f.header.weak_slots = all; f.header.weak_slot_count = 4; }));
 }
 
 // ---------------------------------------------------------------------------
@@ -913,6 +916,30 @@ TEST(SharedHeap, EveryTypeTheFramesAndTheExecutionReadTheirWordsWithTheirOwnCode
     EXPECT_EQ(results[1].weak_cleared, results[0].weak_cleared) << "arm " << arm;
     EXPECT_EQ(results[1].live_objects, results[0].live_objects) << "arm " << arm;
     EXPECT_EQ(results[1].invalid_pointers, 0u) << "arm " << arm;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Raw bytes
+// ---------------------------------------------------------------------------
+
+TEST(RawBytes, AWordInThemShapedLikeAReferenceIsNeverFollowedNorRewritten) {
+  // Raw bytes are plain data the collector never reads: a node's eight bytes hold a word shaped like a reference
+  // (aligned, with the pointer tag) to nothing in the heap. Every arm collects with it there, the instrumented ones at
+  // every allocation, and the word reads back as it was written with no invalid pointer seen.
+  const int64_t shaped = INT64_C(0x100000001000);
+  for (const Config & arm : collector_arms()) {
+    Probe probe;
+    GRHEAP_Stats stats{};
+    Out o = run(USE "n = c.node(); c.settag(n, " + std::to_string(shaped) + "); "
+                "i = 0; while (i < 40) { k = [i, \"s\" + i]; i += 1; } c.collect(); c.tag(n);",
+                probe, arm, RunSetup(), false, [&](Context & context, Probe &) {
+                  EXPECT_EQ(grheap_collect(context.heap), GRHEAP_OK);
+                  EXPECT_EQ(grheap_stats(context.heap, &stats), GRHEAP_OK);
+                });
+    ASSERT_TRUE(o.finished) << o.described;
+    EXPECT_EQ(o.described, std::to_string(shaped));
+    EXPECT_EQ(stats.invalid_pointers, 0u);
   }
 }
 
@@ -985,9 +1012,20 @@ TEST(WeakSlots, EveryKindOfValueIsAcceptedOrRefusedAndARefusalChangesNothing) {
 
 TEST(WeakSlots, ARefusedStoreAllocatesNothing) {
   Probe probe;
-  Out o = run(USE "n = c.node(); [c.refusedalloc(n, 0, [1]), c.refusedalloc(n, 0, 1.5), c.refusedalloc(n, 2, c.point(1)), c.cellid(n, 0)];", probe);
+  Out o = run(USE "n = c.node(); [c.refusedalloc(n, 0, [1]), c.refusedalloc(n, 0, 1.5), c.refusedalloc(n, 2, c.point(1)), c.weakword(n, 0)];", probe);
   ASSERT_TRUE(o.finished) << o.described;
-  EXPECT_EQ(o.described, "[0, 0, 0, 0]") << "a refusal made an object (a cell, or a copy)";
+  EXPECT_EQ(o.described, "[0, 0, 0, 0]") << "a refusal made an object (a copy) or wrote the slot";
+}
+
+TEST(WeakSlots, AStoreIntoAWeakSlotAllocatesNothing) {
+  // The slot is a word of the instance (runtime-heap's weak range): the first store into it makes nothing, where a
+  // weak slot kept in a cell of its own made one.
+  Probe probe;
+  Out o = run(USE "n = c.node(); x = c.node(); "
+              "[c.setalloc(n, 0, x), c.setalloc(n, 2, true), c.setalloc(n, 0, null), c.weakword(n, 0), c.setalloc(n, 0, x), "
+              "c.weakword(n, 0) != 0, c.weakword(n, 2) != 0, c.same(c.get(n, 0), x)];", probe);
+  ASSERT_TRUE(o.finished) << o.described;
+  EXPECT_EQ(o.described, "[0, 0, 0, 0, 0, true, true, true]");
 }
 
 TEST(WeakSlots, ATargetHeldStronglyBesideTheWeakSlotLives) {
@@ -1004,34 +1042,36 @@ TEST(WeakSlots, ATargetHeldStronglyBesideTheWeakSlotLives) {
 TEST(WeakSlots, ACycleThroughAWeakSlotIsCollected) {
   for (const Config & arm : collector_arms()) {
     Probe probe;
-    // A's weak slot names B, B's strong slot names A: once the variables let go, both die, and so does A's cell.
+    // A's weak slot names B, B's strong slot names A: once the variables let go, both die.
     Out o = run(USE "a = c.node(); b = c.node(); c.set(a, 0, b); c.set(b, 1, a); "
-                "ids = [c.id(a), c.id(b), c.cellid(a, 0)]; c.collect(); "
-                "live = [c.alive(ids[0]), c.alive(ids[1]), c.alive(ids[2])]; "
+                "ids = [c.id(a), c.id(b)]; c.collect(); "
+                "live = [c.alive(ids[0]), c.alive(ids[1])]; "
                 "a = null; b = null; c.collect(); "
-                "live + [c.alive(ids[0]), c.alive(ids[1]), c.alive(ids[2]), ids[2] > 0];",
+                "live + [c.alive(ids[0]), c.alive(ids[1])];",
                 probe, arm);
     ASSERT_TRUE(o.finished) << o.described;
-    EXPECT_EQ(o.described, "[true, true, true, false, false, false, true]");
+    EXPECT_EQ(o.described, "[true, true, false, false]");
   }
 }
 
-TEST(WeakSlots, TheInstanceKeepsItsCellAliveAndTheCellNeverKeepsItsTarget) {
+TEST(WeakSlots, AWeakSlotNeverKeepsItsTargetAndACollectionLeavesTheClearedMarkInIt) {
   for (const Config & arm : collector_arms()) {
     Probe probe;
-    Out o = run(USE "n = c.node(); x = c.node(); c.set(n, 2, x); cell = c.cellid(n, 2); xid = c.id(x); c.collect(); "
-                "a = [c.alive(cell), c.alive(xid)]; x = null; c.collect(); "
-                "a + [c.alive(cell), c.alive(xid), c.get(n, 2) == null, c.cleared(n, 2)];",
+    // The word in memory is the cleared mark only where it is not masked: with the poison arm on it is some other
+    // non-zero word, and the slot calls (which read through the heap) are what say it was cleared.
+    const bool poisoned = arm.weak_poison == 1;
+    Out o = run(USE "n = c.node(); x = c.node(); c.set(n, 2, x); xid = c.id(x); c.collect(); "
+                "a = [c.alive(xid), c.weakword(n, 2) == 1]; x = null; c.collect(); "
+                "a + [c.alive(xid), c.get(n, 2) == null, c.cleared(n, 2), c.weakword(n, 2)];",
                 probe, arm);
     ASSERT_TRUE(o.finished) << o.described;
-    EXPECT_EQ(o.described, "[true, true, true, false, true, true]");
+    EXPECT_EQ(o.described, std::string("[true, true, false, true, true, ") + (poisoned ? "1" : "4") + "]");
   }
 }
 
 TEST(WeakSlots, AWeakTargetThatMovesIsReadAtItsNewAddress) {
-  // Under the relocation arm every collection moves every unpinned object: the target, the cell, the instance; the
-  // target's address is read before and after a collection, and differs then (it is the same otherwise). The first
-  // store into a weak slot makes the cell (a GC point) with the instance read again after it; the instance is
+  // Under the relocation arm every collection moves every unpinned object: the target and the instance; the target's
+  // address is read before and after a collection, and differs then (it is the same otherwise). The instance is
   // reached through another's slot, so it is not an operand of the call, which would pin it.
   for (const Config & arm : collector_arms()) {
     Probe probe;
@@ -1045,12 +1085,12 @@ TEST(WeakSlots, AWeakTargetThatMovesIsReadAtItsNewAddress) {
   }
 }
 
-TEST(WeakSlots, ASnapshotIsRefusedByALiveInstanceAndNeverByACellAlone) {
-  // The run pauses with weak cells in the heap. A cell is carried by an image and refuses nothing itself: the take is
-  // refused while an instance is reachable, and names that instance's type. The second program lets its instance go
-  // before it pauses and starts no collection, so the cell is still in the heap, unreachable (torture would collect it
-  // at the first poll: it is off here), and the take succeeds. The third makes a node's cell, collects it with its
-  // node, then makes a point's: the refusal names point.
+TEST(WeakSlots, ASnapshotIsRefusedByAReachableInstanceWithRawBytesAndNoHooksAndNeverByAnUnreachableOne) {
+  // The run pauses with instances whose weak slots are set. node and point have raw bytes and no `encode`, so the
+  // take is refused while one is reachable, and names its type. The second program lets its instance go before it
+  // pauses and starts no collection, so the instance is still in the heap, unreachable (torture would collect it at
+  // the first poll: it is off here), and the take succeeds. The third collects its node, then makes a point: the
+  // refusal names point.
   struct Case {
     const char * source;
     const GLTANG_Type * Probe::* names;  ///< Null: the take succeeds.
@@ -1097,9 +1137,8 @@ TEST(WeakSlots, ASnapshotIsRefusedByALiveInstanceAndNeverByACellAlone) {
   }
 }
 
-TEST(WeakSlots, OnceEveryCellIsCollectedASnapshotIsNoLongerRefusedForOne) {
-  // A cell made and collected with its instance leaves nothing to refuse: with no instance and no cell left, the take
-  // succeeds and names nothing.
+TEST(WeakSlots, OnceTheInstanceIsCollectedASnapshotIsNoLongerRefusedForIt) {
+  // An instance with a weak slot set, collected, leaves nothing to refuse: the take succeeds and names nothing.
   Probe probe;
   Config config;
   config.fuel = 2000;
@@ -1290,6 +1329,27 @@ TEST(Finalizers, TheFinalizerIsGivenTheInstancesOwnBytesInPlace) {
   EXPECT_EQ(probe.final_bytes[0], seen[0]);
 }
 
+TEST(Finalizers, TheFinalizerIsGivenTheTypeAsTheHostDeclaredItAndTheBytesNeverTheInstance) {
+  // runtime-core's finalizer contract: the type (its `user` is the descriptor's) and the raw bytes, detached from an
+  // instance that has no type and no slot left by then. The type is the registry's copy of the host's header, the
+  // one gltang_type_user answers for, never the engine's own (whose finalizer is the engine's).
+  Probe probe;
+  Config config;
+  config.relocate = 0;
+  Out o = run(USE "x = c.res(5); y = c.vcopy(6); x = null; y = null; c.collect(); c.finals();", probe, config);
+  ASSERT_TRUE(o.finished) << o.described;
+  ASSERT_EQ(probe.final_types.size(), 2u);
+  for (size_t i = 0; i < probe.final_types.size(); ++i) {
+    const GRCORE_HostType * type = probe.final_types[i];
+    const bool is_res = probe.final_tags[i] == 5;
+    EXPECT_STREQ(type->name, is_res ? "res" : "vcopy");
+    EXPECT_EQ(type->user, &probe);
+    EXPECT_EQ(type->byte_count, is_res ? 16u : 8u);
+    EXPECT_EQ(type->finalizer, finalize) << "the host's header, not the engine's";
+    EXPECT_EQ(probe.final_sizes[i], type->byte_count);
+  }
+}
+
 TEST(Finalizers, TortureAndRelocationFinalizeExactlyTheInstancesMade) {
   Probe probe;
   Out o = run(USE "keep = []; i = 0; while (i < 30) { x = c.res(i); if (i % 3 == 0) { keep = keep + [x]; } i = i + 1; } "
@@ -1390,7 +1450,7 @@ TEST(ValueTypes, TheHandleAPIStoresACopy) {
   EXPECT_EQ(o.described, "[3, false]");
 }
 
-TEST(ValueTypes, TheDefaultCopyCopiesSlotsBytesAndTheMarkAndGivesTheWeakSlotACellOfItsOwn) {
+TEST(ValueTypes, TheDefaultCopyCopiesSlotsBytesAndTheMarkAndGivesTheWeakSlotItsTargetInASlotOfItsOwn) {
   for (const Config & arm : collector_arms()) {
     Probe probe;
     // m: slot 0 an array (copied deeply), slot 1 a node (by reference), slot 2 weak to a res held by `x`.
@@ -1398,9 +1458,9 @@ TEST(ValueTypes, TheDefaultCopyCopiesSlotsBytesAndTheMarkAndGivesTheWeakSlotACel
                 "x = c.res(9); c.set(m, 2, x); c.mark(m); "
                 "a = [m]; k = a[0]; "
                 "r = [c.tag(k), c.marked(k), c.get(k, 0)[1][0], c.same(c.get(k, 0), c.get(m, 0)), c.same(c.get(k, 1), nd), "
-                "c.same(c.get(k, 2), x), c.cellid(k, 2) != c.cellid(m, 2)]; "
+                "c.same(c.get(k, 2), x)]; "
                 "c.set(k, 2, nd); "
-                "r + [c.same(c.get(m, 2), x)];",
+                "r + [c.same(c.get(m, 2), x), c.same(c.get(k, 2), nd)];",
                 probe, arm);
     ASSERT_TRUE(o.finished) << o.described;
     EXPECT_EQ(o.described, "[30566, true, 2, false, true, true, true, true]");
@@ -1602,26 +1662,35 @@ TEST(ValueTypes, CompiledCodeStoresTheSameCopiesAsTheInterpreter) {
   EXPECT_EQ(b.integer, expected);
 }
 
-TEST(ValueTypes, AnOldDescriptorIsAReferenceTypeWithStrongSlotsAndNoFinalizer) {
-  // Registered with the size of the descriptor before this story's members (the guest calls' end) and before the guest
-  // calls' (story 6's end), with garbage where the new members would be: a reference type, strong slots, no finalizer.
-  const size_t sizes[] = {offsetof(GLTANG_TypeDescriptor, copy_semantics), offsetof(GLTANG_TypeDescriptor, resumable_ops)};
+TEST(ValueTypes, AHeaderOfAnEarlierSizeIsAReferenceTypeWithStrongSlotsAndNoFinalizerAndItsTableIsPastIt) {
+  // A host compiled against runtime-core's header as it was before the finalizer, the snapshot hooks and the weak
+  // slots: `size` covers the members through `user`, and the table follows at once. The table is found `size` bytes
+  // past the header (a table read at this header's own offset would be zeros, and refused for its size), and the
+  // members the size leaves out are absent: a reference type, strong slots, no finalizer.
+  struct alignas(GLTANG_TypeTable) Old {
+    unsigned char header[GRCORE_HOST_TYPE_MIN_SIZE];
+    GLTANG_TypeTable table;
+  };
+  static_assert(offsetof(Old, table) == GRCORE_HOST_TYPE_MIN_SIZE, "the table follows the short header at once");
+  const size_t sizes[] = {GRCORE_HOST_TYPE_MIN_SIZE};
   for (size_t size : sizes) {
     Probe probe;
     GLTANG_TypeRegistry * r = nullptr;
     ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
-    GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "old";
-    d.slot_count = 1;
-    d.byte_count = 8;
-    d.thread_safe = true;
-    d.size = size;
-    d.copy_semantics = GLTANG_COPY_VALUE;
-    d.finalizer = finalize;
-    d.weak_slots = node_weak;
-    d.weak_slot_count = 2;
+    GRCORE_HostType full = GRCORE_HOST_TYPE_INIT("old", 0u);
+    full.size = size;
+    full.slot_count = 1;
+    full.byte_count = 8;
+    full.flags = GRCORE_HOST_TYPE_THREAD_SAFE;
+    full.user = &probe;
+    Old old_descriptor;
+    std::memset(&old_descriptor, 0xA5, sizeof old_descriptor);
+    std::memcpy(old_descriptor.header, &full, size);
+    const GLTANG_TypeTable table = GLTANG_TYPE_TABLE_INIT;
+    old_descriptor.table = table;
     const GLTANG_Type * old = nullptr;
-    ASSERT_EQ(gltang_type_registry_add(r, &d, &old), GLTANG_OK);
+    ASSERT_EQ(gltang_type_registry_add(r, reinterpret_cast<const GLTANG_TypeDescriptor *>(static_cast<const void *>(&old_descriptor)), &old), GLTANG_OK);
+    EXPECT_EQ(gltang_type_byte_count(old), 8u);
     static const GLTANG_Type * old_type = nullptr;
     old_type = old;
     Out o = run(USE "use o; m = o.old(); a = [m]; c.set(m, 0, c.node()); c.collect(); [c.same(a[0], m), c.get(m, 0) == null, c.finals()];", probe, Config(),

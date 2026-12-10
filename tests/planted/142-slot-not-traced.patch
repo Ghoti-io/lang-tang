@@ -1,18 +1,30 @@
 # 142 a slot not traced
-# defect: the custom heap type's trace reports none of the instance's slots
+# defect: the heap type of a host type traces none of the instance's value slots
 # caught by: the slot tests: a cycle's control and a slot under forced torture and verify (testCustom)
 #
---- a/src/vm/value.c
-+++ b/src/vm/value.c
-@@ -76,9 +76,8 @@
- // instance keeps alive, and the cell's target is the heap's to clear.
- static void custom_trace(GRHEAP_Tracer * tracer, void * payload) {
-   GLTANG_CustomObject * object = payload;
--  for (uint32_t i = 0; i < object->slot_count; ++i) {
--    grheap_trace_word(tracer, &object->slots[i]);
--  }
-+  (void)object;
-+  (void)tracer; /* planted: no slot is traced */
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -231,6 +231,12 @@
+ 
+ const GRHEAP_WeakSpec gltang_custom_weak_spec = {GRHEAP_WEAK_RANGE, 0, 0, 0, true, weak_cleared};
+ 
++/* planted: the trace reports none of the instance's slots */
++static void planted_trace(GRHEAP_Tracer * tracer, void * payload) {
++  (void)tracer;
++  (void)payload;
++}
++
+ void gltang_vm_type_init_heap(GLTANG_Type * type) {
+   // The header the heap is given: the host's as checked, with the engine's hooks around the host's. A finalizer is
+   // wrapped so that the registry reference an instance holds is let go after it; the snapshot hooks are wrapped for
+@@ -244,8 +250,9 @@
+   // (gltang_vm_custom_resolve). Nothing else about it differs between types but the destroy hook and the weak spec.
+   snprintf(type->heap_name, sizeof type->heap_name, HEAP_NAME_PREFIX "%016llx %lu %s", (unsigned long long)type->table_hash,
+            (unsigned long)type->header.version, type->name);
+-  const GRHEAP_Type made = GRHEAP_HOST_INSTANCE_TYPE(type->heap_name, &gltang_codec, type->finalizable,
++  GRHEAP_Type made = GRHEAP_HOST_INSTANCE_TYPE(type->heap_name, &gltang_codec, type->finalizable,
+                                                      type->weak_count ? &gltang_custom_weak_spec : NULL);
++  made.trace = planted_trace;
+   type->heap_type = made;
  }
  
- const GRHEAP_Type gltang_type_custom = GRHEAP_TYPE_INIT_CODEC("lang-tang custom", sizeof(GLTANG_CustomObject), custom_trace, NULL, NULL, gltang_vm_custom_snapshot, gltang_vm_custom_restore, &gltang_codec);

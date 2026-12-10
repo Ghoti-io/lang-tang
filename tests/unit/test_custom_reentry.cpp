@@ -236,36 +236,36 @@ constexpr uint32_t kEligible = (1u << GLTANG_TYPE_OP_COUNT) - 1u - (1u << GLTANG
 
 GLTANG_TypeDescriptor ops_descriptor(const char * name, Fx * fx, bool resumable) {
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = name;
-  d.slot_count = 1;
-  d.byte_count = sizeof(Bytes);
-  d.user = fx;
-  d.add = ops_add;
-  d.subtract = ops_sub;
-  d.multiply = ops_mul;
-  d.divide = ops_div;
-  d.modulo = ops_mod;
-  d.negate = ops_neg;
-  d.less = ops_lt;
-  d.less_equal = ops_le;
-  d.greater = ops_gt;
-  d.greater_equal = ops_ge;
-  d.equal = ops_eq;
-  d.not_equal = ops_ne;
-  d.attribute_get = ops_aget;
-  d.attribute_set = ops_aset;
-  d.index_get = ops_iget;
-  d.index_set = ops_iset;
-  d.slice = ops_slice;
-  d.iterator_begin = ops_begin;
-  d.call = ops_call;
-  d.cast = ops_cast;
-  d.print = ops_print;
-  d.to_string = ops_text;
+  d.header.name = name;
+  d.header.slot_count = 1;
+  d.header.byte_count = sizeof(Bytes);
+  d.header.user = fx;
+  d.table.add = ops_add;
+  d.table.subtract = ops_sub;
+  d.table.multiply = ops_mul;
+  d.table.divide = ops_div;
+  d.table.modulo = ops_mod;
+  d.table.negate = ops_neg;
+  d.table.less = ops_lt;
+  d.table.less_equal = ops_le;
+  d.table.greater = ops_gt;
+  d.table.greater_equal = ops_ge;
+  d.table.equal = ops_eq;
+  d.table.not_equal = ops_ne;
+  d.table.attribute_get = ops_aget;
+  d.table.attribute_set = ops_aset;
+  d.table.index_get = ops_iget;
+  d.table.index_set = ops_iset;
+  d.table.slice = ops_slice;
+  d.table.iterator_begin = ops_begin;
+  d.table.call = ops_call;
+  d.table.cast = ops_cast;
+  d.table.print = ops_print;
+  d.table.to_string = ops_text;
   if (resumable) {
-    d.resumable_ops = kEligible;
-    d.continuations = kOpsTable;
-    d.continuation_count = 2;
+    d.table.resumable_ops = kEligible;
+    d.table.continuations = kOpsTable;
+    d.table.continuation_count = 2;
   }
   return d;
 }
@@ -892,12 +892,21 @@ GLTANG_OpStatus val_copy(GLTANG_NativeCall * call, void * user, GLTANG_Handle) {
 // ---------------------------------------------------------------------------
 
 /// The hooks of a type whose raw bytes are plain numbers: they are written and read back as they are.
-bool bytes_snapshot(void *, const void * bytes, size_t byte_count, GLTANG_SnapshotWriter * w) {
-  return gltang_snapshot_write(w, bytes, byte_count) == GLTANG_OK;
+GRCORE_Result bytes_encode(const GRCORE_HostType * type, const void * bytes, uint8_t * out, size_t capacity, size_t * out_length) {
+  *out_length = type->byte_count;
+  if (capacity < type->byte_count) {
+    return GRCORE_ERR_LIMIT;
+  }
+  std::memcpy(out, bytes, type->byte_count);
+  return GRCORE_OK;
 }
 
-bool bytes_restore(void *, GLTANG_SnapshotReader * r, void * bytes, size_t byte_count) {
-  return gltang_snapshot_read(r, bytes, byte_count) == GLTANG_OK;
+GRCORE_Result bytes_decode(const GRCORE_HostType * type, const uint8_t * in, size_t length, void * bytes) {
+  if (length != type->byte_count) {
+    return GRCORE_ERR_CORRUPT;
+  }
+  std::memcpy(bytes, in, length);
+  return GRCORE_OK;
 }
 
 struct Types {
@@ -919,9 +928,9 @@ struct Types {
   /// `snapshots`: every type with raw bytes declares the hooks (they copy the bytes), so that an image can carry it.
   explicit Types(bool snapshots = false) {
     auto add = [&](GLTANG_TypeDescriptor & d, const GLTANG_Type ** out) {
-      if (snapshots && d.byte_count) {
-        d.snapshot = bytes_snapshot;
-        d.restore = bytes_restore;
+      if (snapshots && d.header.byte_count) {
+        d.header.encode = bytes_encode;
+        d.header.decode = bytes_decode;
       }
       EXPECT_EQ(gltang_type_registry_add(registry, &d, out), GLTANG_OK);
     };
@@ -937,89 +946,89 @@ struct Types {
     add(d, &refr);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "rx";
-    d.slot_count = 1;
-    d.byte_count = sizeof(Bytes);
-    d.user = &fx_log;
-    d.add = rx_add;
-    d.not_equal = rx_ne;
-    d.equal = rx_eq;
-    d.cast = rx_cast;
-    d.resumable_ops = (1u << GLTANG_TYPE_OP_ADD) | (1u << GLTANG_TYPE_OP_NOT_EQUAL) | (1u << GLTANG_TYPE_OP_EQUAL) | (1u << GLTANG_TYPE_OP_CAST);
-    d.continuations = kRxTable;
-    d.continuation_count = 1;
+    d.header.name = "rx";
+    d.header.slot_count = 1;
+    d.header.byte_count = sizeof(Bytes);
+    d.header.user = &fx_log;
+    d.table.add = rx_add;
+    d.table.not_equal = rx_ne;
+    d.table.equal = rx_eq;
+    d.table.cast = rx_cast;
+    d.table.resumable_ops = (1u << GLTANG_TYPE_OP_ADD) | (1u << GLTANG_TYPE_OP_NOT_EQUAL) | (1u << GLTANG_TYPE_OP_EQUAL) | (1u << GLTANG_TYPE_OP_CAST);
+    d.table.continuations = kRxTable;
+    d.table.continuation_count = 1;
     add(d, &rx);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "rxtext";
-    d.slot_count = 1;
-    d.byte_count = sizeof(Bytes);
-    d.user = &fx_log;
-    d.print = rx_print;
-    d.to_string = rx_text;
-    d.resumable_ops = (1u << GLTANG_TYPE_OP_PRINT) | (1u << GLTANG_TYPE_OP_TO_STRING);
-    d.continuations = kRxTextTable;
-    d.continuation_count = 1;
+    d.header.name = "rxtext";
+    d.header.slot_count = 1;
+    d.header.byte_count = sizeof(Bytes);
+    d.header.user = &fx_log;
+    d.table.print = rx_print;
+    d.table.to_string = rx_text;
+    d.table.resumable_ops = (1u << GLTANG_TYPE_OP_PRINT) | (1u << GLTANG_TYPE_OP_TO_STRING);
+    d.table.continuations = kRxTextTable;
+    d.table.continuation_count = 1;
     add(d, &rxtext);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "gen";
-    d.slot_count = 1;
-    d.byte_count = sizeof(Bytes);
-    d.iterator_begin = gen_begin;
-    d.iterator_next = gen_next;
-    d.resumable_ops = 1u << GLTANG_TYPE_OP_ITERATOR_NEXT;
-    d.continuations = kGenTable;
-    d.continuation_count = 1;
+    d.header.name = "gen";
+    d.header.slot_count = 1;
+    d.header.byte_count = sizeof(Bytes);
+    d.table.iterator_begin = gen_begin;
+    d.table.iterator_next = gen_next;
+    d.table.resumable_ops = 1u << GLTANG_TYPE_OP_ITERATOR_NEXT;
+    d.table.continuations = kGenTable;
+    d.table.continuation_count = 1;
     add(d, &gen);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "view";
-    d.slot_count = 1;
-    d.call = view_call;
-    d.resumable_ops = 1u << GLTANG_TYPE_OP_CALL;
-    d.continuations = kViewTable;
-    d.continuation_count = 1;
+    d.header.name = "view";
+    d.header.slot_count = 1;
+    d.table.call = view_call;
+    d.table.resumable_ops = 1u << GLTANG_TYPE_OP_CALL;
+    d.table.continuations = kViewTable;
+    d.table.continuation_count = 1;
     add(d, &view);
 
     EXPECT_EQ(gltang_type_registry_add_attribute(registry, GLTANG_KIND_STRING, "apply", attr_apply, nullptr), GLTANG_OK);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "emb";
-    d.slot_count = 1;
-    d.user = &fx_log;
-    d.equal = emb_eq;
-    d.to_string = emb_text;
-    d.resumable_ops = (1u << GLTANG_TYPE_OP_EQUAL) | (1u << GLTANG_TYPE_OP_TO_STRING);
-    d.continuations = kEmbTable;
-    d.continuation_count = 2;
+    d.header.name = "emb";
+    d.header.slot_count = 1;
+    d.header.user = &fx_log;
+    d.table.equal = emb_eq;
+    d.table.to_string = emb_text;
+    d.table.resumable_ops = (1u << GLTANG_TYPE_OP_EQUAL) | (1u << GLTANG_TYPE_OP_TO_STRING);
+    d.table.continuations = kEmbTable;
+    d.table.continuation_count = 2;
     add(d, &emb);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "fwd";
-    d.slot_count = 1;
-    d.call = fwd_call;
-    d.resumable_ops = 1u << GLTANG_TYPE_OP_CALL;
-    d.continuations = kViewTable;
-    d.continuation_count = 1;
+    d.header.name = "fwd";
+    d.header.slot_count = 1;
+    d.table.call = fwd_call;
+    d.table.resumable_ops = 1u << GLTANG_TYPE_OP_CALL;
+    d.table.continuations = kViewTable;
+    d.table.continuation_count = 1;
     add(d, &fwd);
 
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "tprint";
-    d.slot_count = 1;
-    d.print = tprint_print;
-    d.resumable_ops = 1u << GLTANG_TYPE_OP_PRINT;
-    d.continuations = kViewTable;
-    d.continuation_count = 1;
+    d.header.name = "tprint";
+    d.header.slot_count = 1;
+    d.table.print = tprint_print;
+    d.table.resumable_ops = 1u << GLTANG_TYPE_OP_PRINT;
+    d.table.continuations = kViewTable;
+    d.table.continuation_count = 1;
     add(d, &tprint);
 
     val_user.type = &val;
     d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = "val";
-    d.slot_count = 1;
-    d.user = &val_user;
-    d.copy_semantics = GLTANG_COPY_VALUE;
-    d.copy = val_copy;
+    d.header.name = "val";
+    d.header.slot_count = 1;
+    d.header.user = &val_user;
+    d.header.flags |= GRCORE_HOST_TYPE_VALUE;
+    d.table.copy = val_copy;
     add(d, &val);
   }
   ~Types() { gltang_type_registry_release(registry); }
@@ -1164,24 +1173,24 @@ TEST(ReentryApi, ADescriptorThatDeclaresNoGuestCallsHashesAsItAlwaysDidAndOneTha
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "h";
-  d.add = ops_add;
+  d.header.name = "h";
+  d.table.add = ops_add;
   const GLTANG_Type * plain = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &plain), GLTANG_OK);
   // The same descriptor sized for the first version of the descriptor (story 6): every later member is read as empty.
   GLTANG_TypeDescriptor old = d;
-  old.name = "h_old";
-  old.size = offsetof(GLTANG_TypeDescriptor, to_string) + sizeof(GLTANG_TypeToStringFn);
+  old.header.name = "h_old";
+  old.table.size = offsetof(GLTANG_TypeTable, to_string) + sizeof(GLTANG_TypeToStringFn);
   const GLTANG_Type * old_type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &old, &old_type), GLTANG_OK);
-  d.name = "r";
-  d.resumable_ops = 1u << GLTANG_TYPE_OP_ADD;
-  d.continuations = kOpsTable;
-  d.continuation_count = 2;
+  d.header.name = "r";
+  d.table.resumable_ops = 1u << GLTANG_TYPE_OP_ADD;
+  d.table.continuations = kOpsTable;
+  d.table.continuation_count = 2;
   const GLTANG_Type * resumable = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &resumable), GLTANG_OK);
-  d.name = "r2";
-  d.continuation_count = 1;
+  d.header.name = "r2";
+  d.table.continuation_count = 1;
   const GLTANG_Type * fewer = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &fewer), GLTANG_OK);
   EXPECT_NE(gltang_type_table_hash(resumable), gltang_type_table_hash(fewer));
@@ -1189,15 +1198,15 @@ TEST(ReentryApi, ADescriptorThatDeclaresNoGuestCallsHashesAsItAlwaysDidAndOneTha
   // A type with the same name and declaration hashes the same in another registry.
   GLTANG_TypeRegistry * r2 = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r2), GLTANG_OK);
-  d.name = "r";
-  d.continuation_count = 2;
+  d.header.name = "r";
+  d.table.continuation_count = 2;
   const GLTANG_Type * again = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r2, &d, &again), GLTANG_OK);
   EXPECT_EQ(gltang_type_table_hash(resumable), gltang_type_table_hash(again));
-  d.name = "h";
-  d.resumable_ops = 0;
-  d.continuations = nullptr;
-  d.continuation_count = 0;
+  d.header.name = "h";
+  d.table.resumable_ops = 0;
+  d.table.continuations = nullptr;
+  d.table.continuation_count = 0;
   const GLTANG_Type * plain2 = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r2, &d, &plain2), GLTANG_OK);
   EXPECT_EQ(gltang_type_table_hash(plain), gltang_type_table_hash(plain2));
@@ -1211,45 +1220,45 @@ TEST(ReentryApi, TheMaskTheTableAndTheirPartsAreCheckedAtRegistration) {
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   auto base = [](const char * name) {
     GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = name;
-    d.add = ops_add;
-    d.truthy = nullptr;
-    d.continuations = kOpsTable;
-    d.continuation_count = 2;
+    d.header.name = name;
+    d.table.add = ops_add;
+    d.table.truthy = nullptr;
+    d.table.continuations = kOpsTable;
+    d.table.continuation_count = 2;
     return d;
   };
   GLTANG_TypeDescriptor d = base("a");
-  d.resumable_ops = 1u << GLTANG_TYPE_OP_ADD;
+  d.table.resumable_ops = 1u << GLTANG_TYPE_OP_ADD;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_OK);
   d = base("b");
-  d.resumable_ops = 1u << GLTANG_TYPE_OP_SUBTRACT;
+  d.table.resumable_ops = 1u << GLTANG_TYPE_OP_SUBTRACT;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_ERR_INVALID) << "a bit for an operation the type does not implement";
   d = base("c");
-  d.truthy = [](GLTANG_NativeCall *, void *, GLTANG_Handle, bool *) { return GLTANG_OP_OK; };
-  d.resumable_ops = 1u << GLTANG_TYPE_OP_TRUTHY;
+  d.table.truthy = [](GLTANG_NativeCall *, void *, GLTANG_Handle, bool *) { return GLTANG_OP_OK; };
+  d.table.resumable_ops = 1u << GLTANG_TYPE_OP_TRUTHY;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_ERR_INVALID) << "truthy is never resumable";
   d = base("d");
-  d.resumable_ops = 1u << GLTANG_TYPE_OP_COUNT;
+  d.table.resumable_ops = 1u << GLTANG_TYPE_OP_COUNT;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_ERR_INVALID) << "a bit past the last operation";
   d = base("e");
-  d.resumable_ops = 1u << GLTANG_TYPE_OP_ADD;
-  d.continuations = nullptr;
-  d.continuation_count = 0;
+  d.table.resumable_ops = 1u << GLTANG_TYPE_OP_ADD;
+  d.table.continuations = nullptr;
+  d.table.continuation_count = 0;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_ERR_INVALID) << "a mask with no table";
   d = base("f");
-  d.resumable_ops = 1u << GLTANG_TYPE_OP_ADD;
+  d.table.resumable_ops = 1u << GLTANG_TYPE_OP_ADD;
   GLTANG_Continuation dup[2] = {{"x", cont_first}, {"x", cont_second}};
-  d.continuations = dup;
+  d.table.continuations = dup;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_ERR_INVALID) << "a repeated name";
   GLTANG_Continuation nofn[1] = {{"x", nullptr}};
-  d.continuations = nofn;
-  d.continuation_count = 1;
+  d.table.continuations = nofn;
+  d.table.continuation_count = 1;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_ERR_INVALID) << "a table entry with no function";
   GLTANG_Continuation badname[1] = {{"1x", cont_first}};
-  d.continuations = badname;
+  d.table.continuations = badname;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_ERR_INVALID) << "a name that is not an identifier";
-  d.continuations = kOpsTable;
-  d.continuation_count = GLTANG_CONTINUATIONS_MAX + 1u;
+  d.table.continuations = kOpsTable;
+  d.table.continuation_count = GLTANG_CONTINUATIONS_MAX + 1u;
   EXPECT_EQ(gltang_type_registry_add(r, &d, nullptr), GLTANG_ERR_INVALID) << "a table past its maximum";
   gltang_type_registry_release(r);
 
@@ -1879,35 +1888,35 @@ TEST(ReentryMisuse, PendingWithNoRequestARequestThenOkAndARequestFromAnOpaqueCal
   const GLTANG_Type * b = nullptr;
   const GLTANG_Type * c = nullptr;
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "nothing";
-  d.thread_safe = true;
-  d.slot_count = 1;
-  d.negate = pending_without_request;
-  d.resumable_ops = 1u << GLTANG_TYPE_OP_NEGATE;
-  d.continuations = kMisuseTable;
-  d.continuation_count = 1;
+  d.header.name = "nothing";
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  d.header.slot_count = 1;
+  d.table.negate = pending_without_request;
+  d.table.resumable_ops = 1u << GLTANG_TYPE_OP_NEGATE;
+  d.table.continuations = kMisuseTable;
+  d.table.continuation_count = 1;
   ASSERT_EQ(gltang_type_registry_add(registry, &d, &a), GLTANG_OK);
   d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "thenok";
-  d.thread_safe = true;
-  d.slot_count = 1;
-  d.negate = request_then_ok;
-  d.resumable_ops = 1u << GLTANG_TYPE_OP_NEGATE;
-  d.continuations = kMisuseTable;
-  d.continuation_count = 1;
+  d.header.name = "thenok";
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  d.header.slot_count = 1;
+  d.table.negate = request_then_ok;
+  d.table.resumable_ops = 1u << GLTANG_TYPE_OP_NEGATE;
+  d.table.continuations = kMisuseTable;
+  d.table.continuation_count = 1;
   ASSERT_EQ(gltang_type_registry_add(registry, &d, &b), GLTANG_OK);
   d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "opaque";
-  d.thread_safe = true;
-  d.slot_count = 1;
-  d.negate = opaque_request;
+  d.header.name = "opaque";
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  d.header.slot_count = 1;
+  d.table.negate = opaque_request;
   // It has a table and lists another operation: the mask, not the table, is what makes `negate` opaque.
   static Fx unused;
-  d.user = &unused;
-  d.add = ops_add;
-  d.resumable_ops = 1u << GLTANG_TYPE_OP_ADD;
-  d.continuations = kMisuseTable;
-  d.continuation_count = 1;
+  d.header.user = &unused;
+  d.table.add = ops_add;
+  d.table.resumable_ops = 1u << GLTANG_TYPE_OP_ADD;
+  d.table.continuations = kMisuseTable;
+  d.table.continuation_count = 1;
   ASSERT_EQ(gltang_type_registry_add(registry, &d, &c), GLTANG_OK);
   struct Holder {
     const GLTANG_Type * type;
@@ -2383,11 +2392,11 @@ TEST(ReentryPause, ARunOfAFixtureWithAnOldDescriptorSizeWorksAndNothingIsResumab
   GLTANG_TypeRegistry * registry = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "old";
-  d.slot_count = 1;
-  d.negate = opaque_request;
-  d.resumable_ops = kEligible;  // past the size below: not read
-  d.size = offsetof(GLTANG_TypeDescriptor, to_string) + sizeof(GLTANG_TypeToStringFn);
+  d.header.name = "old";
+  d.header.slot_count = 1;
+  d.table.negate = opaque_request;
+  d.table.resumable_ops = kEligible;  // past the size below: not read
+  d.table.size = offsetof(GLTANG_TypeTable, to_string) + sizeof(GLTANG_TypeToStringFn);
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(registry, &d, &type), GLTANG_OK);
   Compiled page("use u; function f() { print(\"RAN\"); return 1; } x = u.mk(f); y = -x; y;\n");

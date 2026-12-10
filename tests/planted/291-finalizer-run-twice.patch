@@ -4,11 +4,11 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -213,6 +213,7 @@
-     return;
-   }
-   type->descriptor.finalizer(type->descriptor.user, gltang_custom_bytes(custom), type->descriptor.byte_count);
-+  type->descriptor.finalizer(type->descriptor.user, gltang_custom_bytes(custom), type->descriptor.byte_count); /* planted */
+@@ -282,6 +282,7 @@
+   // `user`) and the bytes, never the instance.
+   const GLTANG_Type * type = gltang_type_of_header(header);
+   type->header.finalizer(&type->header, bytes, byte_count);
++  type->header.finalizer(&type->header, bytes, byte_count); /* planted: twice */
    // Last: the registry holds the type, its descriptor and the module the finalizer is in. This can be the last
    // reference, which frees the registry with the process allocator it was made with.
    gltang_type_registry_release((GLTANG_TypeRegistry *)(uintptr_t)type->registry);

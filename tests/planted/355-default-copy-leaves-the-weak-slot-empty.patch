@@ -1,0 +1,18 @@
+# 355 the default copy leaves the weak slot empty
+# defect: the default copy skips every weak slot, so the copy does not hold the original's weak target
+# caught by: the default-copy test (testCustom_collector)
+#
+--- a/src/vm/container.c
++++ b/src/vm/container.c
+@@ -423,9 +423,8 @@
+       // The same target, or the same cleared mark, in the copy's own slot: a weak slot is read through the heap (the
+       // poison arm masks it in memory) and is not a stored value to copy, so its target is never copied.
+       child = grheap_weak_read_word(exec->heap, source, gltang_custom_slot(source, type, i));
+-      if (child == GLTANG_V_NULL) {
+-        continue;   // never stored into, or its target is dead: the copy's stays null
+-      }
++      (void)child;
++      continue; /* planted: the copy's weak slot is left empty */
+     }
+     else {
+       child = copy_rec(exec, *gltang_custom_slot(source, type, i), depth + 1, fail, pacer, failure);

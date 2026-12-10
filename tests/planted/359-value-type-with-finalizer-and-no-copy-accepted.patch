@@ -4,12 +4,12 @@
 #
 --- a/src/library/types.c
 +++ b/src/library/types.c
-@@ -259,7 +259,7 @@
+@@ -292,7 +292,7 @@
+   // take the registry reference the finalizer lets go (its `decode` runs once per instance, custom.c), which a type
+   // with no bytes has no hook to do.
+   const bool value_type = (header.flags & GRCORE_HOST_TYPE_VALUE) != 0;
+-  if ((table.copy && !value_type) || (value_type && header.finalizer && !table.copy)) {
++  if (table.copy && !value_type) { /* planted */
      return GLTANG_ERR_INVALID;
    }
-   const bool value_type = copy.copy_semantics == GLTANG_COPY_VALUE;
--  if ((copy.copy && !value_type) || (value_type && copy.finalizer && !copy.copy)) {
-+  if ((copy.copy && !value_type) || (value_type && copy.finalizer && !copy.copy && false) /* planted */) {
-     return GLTANG_ERR_INVALID;
-   }
-   if (copy.weak_slot_count && !copy.weak_slots) {
+   if (header.finalizer && !header.byte_count) {

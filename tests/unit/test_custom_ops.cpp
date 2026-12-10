@@ -492,65 +492,65 @@ Types::Types(bool with_attributes) {
   EXPECT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
   auto base = [&](const char * name) {
     GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-    d.name = name;
-    d.byte_count = sizeof(Bytes);
-    d.slot_count = 1;
-    d.thread_safe = true;
-    d.user = this;
+    d.header.name = name;
+    d.header.byte_count = sizeof(Bytes);
+    d.header.slot_count = 1;
+    d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+    d.header.user = this;
     return d;
   };
   GLTANG_TypeDescriptor d = base("coll");
-  d.iterator_begin = coll_begin;
-  d.iterator_next = coll_next;
+  d.table.iterator_begin = coll_begin;
+  d.table.iterator_next = coll_next;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &coll), GLTANG_OK);
   d = base("callee");
-  d.call = callee_call;
+  d.table.call = callee_call;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &callee), GLTANG_OK);
   d = base("caster");
-  d.cast = caster_cast;
+  d.table.cast = caster_cast;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &caster), GLTANG_OK);
   d = base("truthy");
-  d.truthy = truthy_truthy;
+  d.table.truthy = truthy_truthy;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &truthy), GLTANG_OK);
   d = base("texty");
-  d.print = texty_print;
-  d.to_string = texty_to_string;
+  d.table.print = texty_print;
+  d.table.to_string = texty_to_string;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &texty), GLTANG_OK);
   d = base("bad");
-  d.add = bad_add;
-  d.iterator_begin = bad_begin;
-  d.iterator_next = bad_begin;
-  d.call = bad_call;
-  d.cast = bad_cast;
-  d.truthy = bad_truthy;
-  d.print = bad_text;
-  d.to_string = bad_text;
+  d.table.add = bad_add;
+  d.table.iterator_begin = bad_begin;
+  d.table.iterator_next = bad_begin;
+  d.table.call = bad_call;
+  d.table.cast = bad_cast;
+  d.table.truthy = bad_truthy;
+  d.table.print = bad_text;
+  d.table.to_string = bad_text;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &bad), GLTANG_OK);
   d = base("all");
-  d.iterator_begin = all_begin;
-  d.iterator_next = all_next;
-  d.call = all_call;
-  d.cast = all_cast;
-  d.truthy = all_truthy;
-  d.print = all_print;
-  d.to_string = all_to_string;
+  d.table.iterator_begin = all_begin;
+  d.table.iterator_next = all_next;
+  d.table.call = all_call;
+  d.table.cast = all_cast;
+  d.table.truthy = all_truthy;
+  d.table.print = all_print;
+  d.table.to_string = all_to_string;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &all), GLTANG_OK);
   d = base("decliner");
-  d.iterator_begin = dec_begin;
-  d.iterator_next = dec_next;
-  d.call = dec_call;
-  d.cast = dec_cast;
-  d.truthy = dec_truthy;
-  d.print = dec_text;
-  d.to_string = dec_text;
+  d.table.iterator_begin = dec_begin;
+  d.table.iterator_next = dec_next;
+  d.table.call = dec_call;
+  d.table.cast = dec_cast;
+  d.table.truthy = dec_truthy;
+  d.table.print = dec_text;
+  d.table.to_string = dec_text;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &decliner), GLTANG_OK);
   d = base("plain");
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &plain), GLTANG_OK);
   d = base("eqmark");
-  d.equal = eqmark_equal;
+  d.table.equal = eqmark_equal;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &eqmark), GLTANG_OK);
   d = base("pollcast");
-  d.cast = pollcast_cast;
+  d.table.cast = pollcast_cast;
   EXPECT_EQ(gltang_type_registry_add(registry, &d, &pollcast), GLTANG_OK);
   if (with_attributes) {
     EXPECT_EQ(gltang_type_registry_add_attribute(registry, GLTANG_KIND_STRING, "slug", attr_slug, this), GLTANG_OK);
@@ -780,45 +780,48 @@ Config no_instruments() {
 // The descriptor
 // ---------------------------------------------------------------------------
 
-TEST(TypeOps, TheNewMembersAreAtTheEndInTheDocumentedOrderAndTheMinimumSizeDidNotMove) {
+TEST(TypeOps, TheDescriptorIsRuntimeCoresHeaderThenTheTableInTheDocumentedOrder) {
   using D = GLTANG_TypeDescriptor;
-  EXPECT_EQ(GLTANG_TYPE_DESCRIPTOR_MIN_SIZE, offsetof(D, slice) + sizeof(GLTANG_TypeSliceFn));
-  EXPECT_LT(offsetof(D, slice), offsetof(D, iterator_begin));
-  EXPECT_LT(offsetof(D, iterator_begin), offsetof(D, iterator_next));
-  EXPECT_LT(offsetof(D, iterator_next), offsetof(D, call));
-  EXPECT_LT(offsetof(D, call), offsetof(D, cast));
-  EXPECT_LT(offsetof(D, cast), offsetof(D, truthy));
-  EXPECT_LT(offsetof(D, truthy), offsetof(D, print));
-  EXPECT_LT(offsetof(D, print), offsetof(D, to_string));
-  EXPECT_LT(offsetof(D, to_string), offsetof(D, resumable_ops));
-  EXPECT_LT(offsetof(D, resumable_ops), offsetof(D, continuations));
-  EXPECT_LT(offsetof(D, continuations), offsetof(D, continuation_count));
-  // The collector model's members (story 7), after the guest calls', in the order type.h gives.
-  EXPECT_LT(offsetof(D, continuation_count), offsetof(D, copy_semantics));
-  EXPECT_LT(offsetof(D, copy_semantics), offsetof(D, copy));
-  EXPECT_LT(offsetof(D, copy), offsetof(D, finalizer));
-  EXPECT_LT(offsetof(D, finalizer), offsetof(D, weak_slots));
-  EXPECT_LT(offsetof(D, weak_slots), offsetof(D, weak_slot_count));
-  // Snapshots and the debugger (story 8), after the collector model's.
-  EXPECT_LT(offsetof(D, weak_slot_count), offsetof(D, snapshot));
-  EXPECT_LT(offsetof(D, snapshot), offsetof(D, restore));
-  EXPECT_LT(offsetof(D, restore), offsetof(D, inspect));
-  EXPECT_EQ(offsetof(D, inspect) + sizeof(GLTANG_TypeInspectFn), sizeof(D));
+  using T = GLTANG_TypeTable;
+  // runtime-core's header first, then the table, which grows only at its end.
+  EXPECT_EQ(offsetof(D, header), 0u);
+  EXPECT_EQ(offsetof(D, table), sizeof(GRCORE_HostType)) << "the table is found `header.size` bytes past the header";
+  EXPECT_EQ(offsetof(T, size), 0u);
+  EXPECT_EQ(GLTANG_TYPE_TABLE_MIN_SIZE, offsetof(T, slice) + sizeof(GLTANG_TypeSliceFn));
+  EXPECT_LT(offsetof(T, slice), offsetof(T, iterator_begin));
+  EXPECT_LT(offsetof(T, iterator_begin), offsetof(T, iterator_next));
+  EXPECT_LT(offsetof(T, iterator_next), offsetof(T, call));
+  EXPECT_LT(offsetof(T, call), offsetof(T, cast));
+  EXPECT_LT(offsetof(T, cast), offsetof(T, truthy));
+  EXPECT_LT(offsetof(T, truthy), offsetof(T, print));
+  EXPECT_LT(offsetof(T, print), offsetof(T, to_string));
+  EXPECT_LT(offsetof(T, to_string), offsetof(T, resumable_ops));
+  EXPECT_LT(offsetof(T, resumable_ops), offsetof(T, continuations));
+  EXPECT_LT(offsetof(T, continuations), offsetof(T, continuation_count));
+  EXPECT_LT(offsetof(T, continuation_count), offsetof(T, copy));
+  EXPECT_LT(offsetof(T, copy), offsetof(T, inspect));
+  EXPECT_EQ(offsetof(T, inspect) + sizeof(GLTANG_TypeInspectFn), sizeof(T));
   D d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  EXPECT_EQ(d.size, sizeof(D));
-  EXPECT_EQ(d.snapshot, nullptr);
-  EXPECT_EQ(d.restore, nullptr);
-  EXPECT_EQ(d.inspect, nullptr);
-  EXPECT_EQ(d.iterator_begin, nullptr);
-  EXPECT_EQ(d.to_string, nullptr);
+  EXPECT_EQ(d.header.size, sizeof(GRCORE_HostType));
+  EXPECT_EQ(d.table.size, sizeof(T));
+  EXPECT_EQ(grcore_host_type_table(&d.header), static_cast<const void *>(&d.table));
+  EXPECT_EQ(d.header.flags, 0u);
+  EXPECT_EQ(d.header.finalizer, nullptr);
+  EXPECT_EQ(d.header.encode, nullptr);
+  EXPECT_EQ(d.header.decode, nullptr);
+  EXPECT_EQ(d.header.weak_slots, nullptr);
+  EXPECT_EQ(d.table.copy, nullptr);
+  EXPECT_EQ(d.table.inspect, nullptr);
+  EXPECT_EQ(d.table.iterator_begin, nullptr);
+  EXPECT_EQ(d.table.to_string, nullptr);
   EXPECT_EQ(GLTANG_OP_DONE, 3) << "appended to the status enum: the three before it keep their numbers";
   EXPECT_EQ(GLTANG_OP_PENDING, 4);
-  EXPECT_EQ(d.resumable_ops, 0u);
-  EXPECT_EQ(d.continuations, nullptr);
-  EXPECT_EQ(d.continuation_count, 0u);
+  EXPECT_EQ(d.table.resumable_ops, 0u);
+  EXPECT_EQ(d.table.continuations, nullptr);
+  EXPECT_EQ(d.table.continuation_count, 0u);
 }
 
-TEST(TypeOps, ADescriptorSizedForTheFirstVersionWorksAndHasNoNewOperation) {
+TEST(TypeOps, ATableSizedForTheFirstVersionWorksAndHasNoNewOperation) {
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   // Garbage beyond the old size, which the engine must not read.
@@ -828,16 +831,31 @@ TEST(TypeOps, ADescriptorSizedForTheFirstVersionWorksAndHasNoNewOperation) {
   } big;
   std::memset(&big, 0xAB, sizeof big);
   big.d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  big.d.size = GLTANG_TYPE_DESCRIPTOR_MIN_SIZE;
-  big.d.name = "old";
-  // The engine's copy has these members as the old size leaves them: empty.
-  big.d.iterator_begin = reinterpret_cast<GLTANG_TypeIteratorBeginFn>(0x1);
-  big.d.to_string = reinterpret_cast<GLTANG_TypeToStringFn>(0x1);
+  std::memset(&big.d.table, 0xAB, sizeof big.d.table);
+  big.d.table.size = GLTANG_TYPE_TABLE_MIN_SIZE;
+  big.d.table.add = nullptr;
+  big.d.table.subtract = nullptr;
+  big.d.table.multiply = nullptr;
+  big.d.table.divide = nullptr;
+  big.d.table.modulo = nullptr;
+  big.d.table.negate = nullptr;
+  big.d.table.less = nullptr;
+  big.d.table.less_equal = nullptr;
+  big.d.table.greater = nullptr;
+  big.d.table.greater_equal = nullptr;
+  big.d.table.equal = nullptr;
+  big.d.table.not_equal = nullptr;
+  big.d.table.attribute_get = nullptr;
+  big.d.table.attribute_set = nullptr;
+  big.d.table.index_get = nullptr;
+  big.d.table.index_set = nullptr;
+  big.d.table.slice = nullptr;
+  big.d.header.name = "old";
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &big.d, &type), GLTANG_OK);
   // The same declaration without the new members hashes the same.
   GLTANG_TypeDescriptor same = GLTANG_TYPE_DESCRIPTOR_INIT;
-  same.name = "old";
+  same.header.name = "old";
   GLTANG_TypeRegistry * r2 = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r2), GLTANG_OK);
   const GLTANG_Type * type2 = nullptr;
@@ -847,70 +865,51 @@ TEST(TypeOps, ADescriptorSizedForTheFirstVersionWorksAndHasNoNewOperation) {
   gltang_type_registry_release(r2);
 }
 
-TEST(TypeOps, ATypeThatImplementsNoneOfTheNewOperationsHashesAsItDidBeforeStory6) {
-  // The hash of a type declaring a `money`'s old operations, as computed by story 5's code (the
-  // operation bits 0 to 16): the FNV-1a of the declaration. The expected value is recomputed here
-  // from the documented inputs so that a new operation's bit moves it only when the type uses it.
-  auto fnv = [](uint64_t h, const void * bytes, size_t length) {
-    const unsigned char * p = static_cast<const unsigned char *>(bytes);
-    for (size_t i = 0; i < length; ++i) {
-      h ^= p[i];
-      h *= UINT64_C(0x100000001b3);
-    }
+TEST(TypeOps, ATypesHashCoversTheOperationsItImplementsAndNoOtherOperationTheEngineKnows) {
+  // The hash of a type that declares no guest call, no hook and no view is runtime-core's hash of its header and of
+  // the identifiers of exactly the operations it implements (the operation bits 0 to 16 are story 5's), so an
+  // operation the engine adds moves the hash only of a type that implements it. The expected value is computed here
+  // from the documented inputs.
+  auto expected = [](const GLTANG_TypeDescriptor & d, std::vector<uint32_t> ops) {
+    uint64_t h = 0;
+    EXPECT_EQ(grcore_host_type_hash(&d.header, ops.data(), ops.size(), &h), GRCORE_OK);
     return h;
-  };
-  auto fnv_u64 = [&](uint64_t h, uint64_t v) {
-    unsigned char b[8];
-    for (size_t i = 0; i < 8; ++i) {
-      b[i] = static_cast<unsigned char>(v >> (8u * i));
-    }
-    return fnv(h, b, sizeof b);
-  };
-  auto expected = [&](const char * name, uint32_t version, uint32_t slots, uint32_t bytes, bool safe, uint32_t ops) {
-    uint64_t h = UINT64_C(0xcbf29ce484222325);
-    h = fnv(h, name, std::strlen(name));
-    h = fnv_u64(h, std::strlen(name));
-    h = fnv_u64(h, version);
-    h = fnv_u64(h, slots);
-    h = fnv_u64(h, bytes);
-    h = fnv_u64(h, safe ? 1u : 0u);
-    return fnv_u64(h, ops);
   };
   GLTANG_TypeRegistry * r = nullptr;
   ASSERT_EQ(gltang_type_registry_create(&r), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "m";
-  d.version = 2;
-  d.slot_count = 1;
-  d.byte_count = 8;
-  d.thread_safe = true;
-  d.add = [](GLTANG_NativeCall *, void *, GLTANG_Handle, GLTANG_Handle, bool, bool) { return GLTANG_OP_DECLINE; };
-  d.slice = [](GLTANG_NativeCall *, void *, GLTANG_Handle, GLTANG_Handle, GLTANG_Handle, GLTANG_Handle) { return GLTANG_OP_DECLINE; };
+  d.header.name = "m";
+  d.header.version = 2;
+  d.header.slot_count = 1;
+  d.header.byte_count = 8;
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  d.table.add = [](GLTANG_NativeCall *, void *, GLTANG_Handle, GLTANG_Handle, bool, bool) { return GLTANG_OP_DECLINE; };
+  d.table.slice = [](GLTANG_NativeCall *, void *, GLTANG_Handle, GLTANG_Handle, GLTANG_Handle, GLTANG_Handle) { return GLTANG_OP_DECLINE; };
   const GLTANG_Type * t = nullptr;
   ASSERT_EQ(gltang_type_registry_add(r, &d, &t), GLTANG_OK);
-  // add is bit 0, slice is bit 16.
-  EXPECT_EQ(gltang_type_table_hash(t), expected("m", 2, 1, 8, true, (1u << 0) | (1u << 16)));
-  // Each new operation adds exactly its own bit, after the old ones.
+  // add is operation 0, slice is operation 16.
+  EXPECT_EQ(gltang_type_table_hash(t), expected(d, {0u, 16u}));
+  // Each later operation adds exactly its own identifier, after the old ones.
   struct One {
     const char * name;
     std::function<void(GLTANG_TypeDescriptor &)> set;
     unsigned bit;
   } ones[] = {
-    {"a", [](GLTANG_TypeDescriptor & x) { x.iterator_begin = dec_begin; }, 17},
-    {"b", [](GLTANG_TypeDescriptor & x) { x.iterator_next = dec_next; }, 18},
-    {"c", [](GLTANG_TypeDescriptor & x) { x.call = dec_call; }, 19},
-    {"d", [](GLTANG_TypeDescriptor & x) { x.cast = dec_cast; }, 20},
-    {"e", [](GLTANG_TypeDescriptor & x) { x.truthy = dec_truthy; }, 21},
-    {"f", [](GLTANG_TypeDescriptor & x) { x.print = dec_text; }, 22},
-    {"g", [](GLTANG_TypeDescriptor & x) { x.to_string = dec_text; }, 23},
+    {"a", [](GLTANG_TypeDescriptor & x) { x.table.iterator_begin = dec_begin; }, 17},
+    {"b", [](GLTANG_TypeDescriptor & x) { x.table.iterator_next = dec_next; }, 18},
+    {"c", [](GLTANG_TypeDescriptor & x) { x.table.call = dec_call; }, 19},
+    {"d", [](GLTANG_TypeDescriptor & x) { x.table.cast = dec_cast; }, 20},
+    {"e", [](GLTANG_TypeDescriptor & x) { x.table.truthy = dec_truthy; }, 21},
+    {"f", [](GLTANG_TypeDescriptor & x) { x.table.print = dec_text; }, 22},
+    {"g", [](GLTANG_TypeDescriptor & x) { x.table.to_string = dec_text; }, 23},
   };
   for (const One & one : ones) {
     GLTANG_TypeDescriptor x = GLTANG_TYPE_DESCRIPTOR_INIT;
-    x.name = one.name;
+    x.header.name = one.name;
     one.set(x);
     const GLTANG_Type * tt = nullptr;
     ASSERT_EQ(gltang_type_registry_add(r, &x, &tt), GLTANG_OK);
-    EXPECT_EQ(gltang_type_table_hash(tt), expected(one.name, 0, 0, 0, false, 1u << one.bit)) << one.name;
+    EXPECT_EQ(gltang_type_table_hash(tt), expected(x, {one.bit})) << one.name;
   }
   gltang_type_registry_release(r);
 }
@@ -1728,16 +1727,16 @@ TEST(TypeOps, EachNewOperationRunsAsAHostFunctionWithOneUnitOfNativeDepth) {
   ASSERT_EQ(gltang_type_registry_create(&registry), GLTANG_OK);
   ASSERT_EQ(gltang_type_registry_create(&probe.other), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "probe";
-  d.user = &probe;
-  d.thread_safe = true;
-  d.iterator_begin = [](GLTANG_NativeCall *, void * u, GLTANG_Handle) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
-  d.iterator_next = [](GLTANG_NativeCall *, void * u, GLTANG_Handle) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
-  d.call = [](GLTANG_NativeCall *, void * u, GLTANG_Handle, const GLTANG_Handle *, size_t) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
-  d.cast = [](GLTANG_NativeCall *, void * u, GLTANG_Handle, GLTANG_CastTarget) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
-  d.truthy = [](GLTANG_NativeCall *, void * u, GLTANG_Handle, bool *) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
-  d.print = [](GLTANG_NativeCall *, void * u, GLTANG_Handle) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
-  d.to_string = [](GLTANG_NativeCall *, void * u, GLTANG_Handle) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
+  d.header.name = "probe";
+  d.header.user = &probe;
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  d.table.iterator_begin = [](GLTANG_NativeCall *, void * u, GLTANG_Handle) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
+  d.table.iterator_next = [](GLTANG_NativeCall *, void * u, GLTANG_Handle) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
+  d.table.call = [](GLTANG_NativeCall *, void * u, GLTANG_Handle, const GLTANG_Handle *, size_t) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
+  d.table.cast = [](GLTANG_NativeCall *, void * u, GLTANG_Handle, GLTANG_CastTarget) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
+  d.table.truthy = [](GLTANG_NativeCall *, void * u, GLTANG_Handle, bool *) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
+  d.table.print = [](GLTANG_NativeCall *, void * u, GLTANG_Handle) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
+  d.table.to_string = [](GLTANG_NativeCall *, void * u, GLTANG_Handle) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; };
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(registry, &d, &type), GLTANG_OK);
   ASSERT_EQ(gltang_type_registry_add_attribute(registry, GLTANG_KIND_STRING, "probe", [](GLTANG_NativeCall *, void * u, GLTANG_Handle) { static_cast<Probe *>(u)->look(); return GLTANG_OP_DECLINE; }, &probe), GLTANG_OK);
@@ -1798,9 +1797,9 @@ TEST(TypeOps, TwoContextsOnTwoThreadsShareOneRegistryOfHostAttributesAndOperatio
               return GLTANG_OP_OK;
             }, nullptr), GLTANG_OK);
   GLTANG_TypeDescriptor d = GLTANG_TYPE_DESCRIPTOR_INIT;
-  d.name = "tt";
-  d.thread_safe = true;
-  d.truthy = [](GLTANG_NativeCall *, void *, GLTANG_Handle, bool * out) { *out = false; return GLTANG_OP_OK; };
+  d.header.name = "tt";
+  d.header.flags |= GRCORE_HOST_TYPE_THREAD_SAFE;
+  d.table.truthy = [](GLTANG_NativeCall *, void *, GLTANG_Handle, bool * out) { *out = false; return GLTANG_OP_OK; };
   const GLTANG_Type * type = nullptr;
   ASSERT_EQ(gltang_type_registry_add(registry, &d, &type), GLTANG_OK);
   Compiled compiled("use mk; x = mk(); s = \"ab\"; n = 0; i = 0; while (i < 20) { if (s.slug == \"slug:ab\") { n += 1; } if (!x) { n += 1; } i += 1; } n;");

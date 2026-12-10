@@ -4,12 +4,12 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -187,7 +187,7 @@
+@@ -261,7 +261,7 @@
      // The registry outlives the finalizer: the execution lets its own references go (release_parts) before the
      // heap is destroyed and runs the destroy hooks, and a host may have let its own go before that. Taken before
-     // the next GC point, so the destroy hook never meets an instance without it.
+     // the next GC point, so the finalizer never meets an instance without it.
 -    (void)gltang_type_registry_retain((GLTANG_TypeRegistry *)(uintptr_t)type->registry);
-+    /* planted: no reference is taken */
++    /* planted: the registry is not retained */
    }
    return gltang_value_of(custom);
  }

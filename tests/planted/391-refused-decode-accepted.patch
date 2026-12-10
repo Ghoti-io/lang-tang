@@ -1,0 +1,14 @@
+# 391 a decode's refusal is ignored
+# defect: the decode trampoline answers OK whatever the type's `decode` answered, so a restore the type refused is accepted
+# caught by: testCustom_snapshot (the refusing-decode test)
+#
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -437,6 +437,7 @@
+   // A type that has no `decode` has no `encode` either, and a different table hash from one that does, so an image
+   // that reaches here with one missing was not written by this type: refused.
+   GRCORE_Result r = type->header.decode ? type->header.decode(&type->header, in, length, bytes) : GRCORE_ERR_INVALID;
++  r = GRCORE_OK; /* planted: a refusal is ignored */
+   if (r != GRCORE_OK) {
+     // The bytes may be half written: zero them, so nothing later reads what the type did not finish.
+     memset(bytes, 0, type->header.byte_count);

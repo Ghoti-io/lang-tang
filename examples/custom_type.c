@@ -170,14 +170,14 @@ int main(void) {
 
   /* The type, once for the process. The registry copies the descriptor. */
   GLTANG_TypeDescriptor money = GLTANG_TYPE_DESCRIPTOR_INIT;
-  money.name = "money";
-  money.version = 1;
-  money.slot_count = 1;              /* the currency */
-  money.byte_count = sizeof(int64_t); /* the amount */
-  money.thread_safe = true;          /* nothing in it is shared and mutable */
-  money.add = money_add;
-  money.less = money_less;
-  money.attribute_get = money_attribute;
+  money.header.name = "money";
+  money.header.version = 1;
+  money.header.slot_count = 1;              /* the currency */
+  money.header.byte_count = sizeof(int64_t); /* the amount */
+  money.header.flags = GRCORE_HOST_TYPE_THREAD_SAFE; /* nothing in it is shared and mutable */
+  money.table.add = money_add;
+  money.table.less = money_less;
+  money.table.attribute_get = money_attribute;
   if (gltang_type_registry_create(&registry) != GLTANG_OK || gltang_type_registry_add(registry, &money, &money_type) != GLTANG_OK) {
     fprintf(stderr, "the type could not be registered\n");
     goto done;

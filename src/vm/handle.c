@@ -751,25 +751,30 @@ static GLTANG_CustomObject * custom_of(const GLTANG_NativeCall * call, GLTANG_Ha
 
 const GLTANG_Type * gltang_handle_custom_type(const GLTANG_NativeCall * call, GLTANG_Handle handle) {
   const GLTANG_CustomObject * custom = custom_of(call, handle);
-  return custom ? custom->type : NULL;
+  return custom ? gltang_custom_type(custom) : NULL;
 }
 
-/** The cell of weak slot `index`, or NULL while it was never stored into. */
-static GLTANG_WeakCell * weak_cell(const GLTANG_CustomObject * custom, size_t index) {
-  GLTANG_Value cell = custom->slots[index];
-  return cell ? (GLTANG_WeakCell *)gltang_object(cell) : NULL;
+/** The word of weak slot `index` of `custom`, read through the heap: 0 when it is empty or its target is dead, the cleared mark when the collector cleared it. */
+static GLTANG_Value weak_word(GLTANG_Execution * exec, GLTANG_CustomObject * custom, const GLTANG_Type * type, size_t index) {
+  return grheap_weak_read_word(exec->heap, custom, gltang_custom_slot(custom, type, index));
 }
 
 GLTANG_Result gltang_handle_custom_slot_get(GLTANG_NativeCall * call, GLTANG_Handle handle, size_t index, GLTANG_Handle * out) {
-  const GLTANG_CustomObject * custom = custom_of(call, handle);
+  GLTANG_CustomObject * custom = custom_of(call, handle);
   if (!custom || !out || index >= custom->slot_count) {
     return GLTANG_ERR_INVALID;
   }
-  GLTANG_Value v = custom->slots[index];
-  if (gltang_type_weak_slot(custom->type, index)) {
-    // A weak slot holds its cell: the value is the cell's target, null when it was never set or was cleared.
-    const GLTANG_WeakCell * cell = weak_cell(custom, index);
-    v = cell ? cell->target : GLTANG_V_NULL;
+  const GLTANG_Type * type = gltang_custom_type(custom);
+  GLTANG_Value v;
+  if (gltang_type_weak_slot(type, index)) {
+    // A weak slot is read through the heap, never loaded: null when it was never set or was cleared.
+    v = weak_word(call->exec, custom, type, index);
+    if (v == GLTANG_V_WEAK_CLEARED) {
+      v = GLTANG_V_NULL;
+    }
+  }
+  else {
+    v = *gltang_custom_slot(custom, type, index);
   }
   GLTANG_Handle h;
   GLTANG_Result r = push_handle(call, v, &h);
@@ -796,39 +801,10 @@ static bool weak_storable(GLTANG_Value v) {
     case GLTANG_OBJ_RNG:
       return true;
     case GLTANG_OBJ_CUSTOM:
-      return (gltang_vm_custom(v)->flags & GLTANG_CUSTOM_FLAG_VALUE) == 0;
+      return (gltang_vm_custom(v)->engine_flags & GLTANG_CUSTOM_FLAG_VALUE) == 0;
     default:
       return false;
   }
-}
-
-/** Stores `v` into weak slot `index` of the instance `handle` names: through its cell, made at the first non-null store. */
-static GLTANG_Result weak_slot_set(GLTANG_NativeCall * call, GLTANG_Handle handle, size_t index, GLTANG_Value v) {
-  GLTANG_Execution * exec = call->exec;
-  if (!weak_storable(v)) {
-    return GLTANG_ERR_INVALID;
-  }
-  const uint32_t flags = gltang_v_is_object(v) ? GLTANG_WEAK_FLAG_HAD_TARGET : 0u;
-  GLTANG_CustomObject * holder = custom_of(call, handle);
-  GLTANG_WeakCell * cell = weak_cell(holder, index);
-  if (cell) {
-    // Null empties it: "never set" again, not "cleared".
-    (void)grheap_store_word(exec->heap, cell, &cell->target, v);
-    cell->flags = flags;
-    return GLTANG_OK;
-  }
-  if (v == GLTANG_V_NULL) {
-    return GLTANG_OK;   // never set, and still not: no cell is made for it
-  }
-  // The first store makes the cell, a GC point: the value is held by the cell's maker, and the instance is read again
-  // from its handle after it.
-  GLTANG_Value made = gltang_vm_weak_cell_make(exec, v, flags);
-  if (is_failure(call, made)) {
-    return failed_value(call, made);
-  }
-  holder = custom_of(call, handle);
-  (void)grheap_store_word(exec->heap, holder, &holder->slots[index], made);
-  return GLTANG_OK;
 }
 
 GLTANG_Result gltang_handle_custom_slot_set(GLTANG_NativeCall * call, GLTANG_Handle handle, size_t index, GLTANG_Handle value) {
@@ -838,8 +814,16 @@ GLTANG_Result gltang_handle_custom_slot_set(GLTANG_NativeCall * call, GLTANG_Han
   if (!custom || !ok_v || index >= custom->slot_count) {
     return GLTANG_ERR_INVALID;
   }
-  if (gltang_type_weak_slot(custom->type, index)) {
-    return weak_slot_set(call, handle, index, v);
+  const GLTANG_Type * type = gltang_custom_type(custom);
+  if (gltang_type_weak_slot(type, index)) {
+    if (!weak_storable(v)) {
+      return GLTANG_ERR_INVALID;
+    }
+    // The value itself, in the instance's own word: nothing is allocated, so the instance has not moved. Null
+    // empties it: "never set" again, not "cleared". Written through the barrier, as every weak slot is.
+    GLTANG_CustomObject * holder = custom_of(call, handle);
+    (void)grheap_store_word(call->exec->heap, holder, gltang_custom_slot(holder, type, index), v);
+    return GLTANG_OK;
   }
   // A container, or an instance of a value type, is copied as every store of
   // one is; the copy is a GC point, so the instance is read again from its
@@ -851,29 +835,26 @@ GLTANG_Result gltang_handle_custom_slot_set(GLTANG_NativeCall * call, GLTANG_Han
   }
   GLTANG_CustomObject * holder = custom_of(call, handle);
   // A slot is traced, so the store goes through the barrier (AD-11).
-  (void)grheap_store_word(call->exec->heap, holder, &holder->slots[index], gltang_vm_temp_at(call->exec, mark));
+  (void)grheap_store_word(call->exec->heap, holder, gltang_custom_slot(holder, type, index), gltang_vm_temp_at(call->exec, mark));
   gltang_vm_temp_release(call->exec, mark);
   return GLTANG_OK;
 }
 
 GLTANG_Result gltang_handle_custom_slot_cleared(const GLTANG_NativeCall * call, GLTANG_Handle handle, size_t index, bool * out_cleared) {
-  const GLTANG_CustomObject * custom = custom_of(call, handle);
+  GLTANG_CustomObject * custom = custom_of(call, handle);
   if (!custom || !out_cleared || index >= custom->slot_count) {
     return GLTANG_ERR_INVALID;
   }
-  bool cleared = false;
-  if (gltang_type_weak_slot(custom->type, index)) {
-    // Cleared only if it had a target and lost it: never set, emptied with null, or holding an immediate is not.
-    const GLTANG_WeakCell * cell = weak_cell(custom, index);
-    cleared = cell && (cell->flags & GLTANG_WEAK_FLAG_HAD_TARGET) && cell->target == GLTANG_V_NULL;
-  }
-  *out_cleared = cleared;
+  const GLTANG_Type * type = gltang_custom_type(custom);
+  // Cleared only if it had a target and the collector cleared it, which leaves the cleared mark: never set, emptied
+  // with null, or holding an immediate is not.
+  *out_cleared = gltang_type_weak_slot(type, index) && weak_word(call->exec, custom, type, index) == GLTANG_V_WEAK_CLEARED;
   return GLTANG_OK;
 }
 
 /** Whether `[offset, offset + length)` is inside an instance's raw bytes. */
 static bool byte_range(const GLTANG_CustomObject * custom, size_t offset, size_t length) {
-  size_t size = custom->type->descriptor.byte_count;
+  size_t size = gltang_custom_type(custom)->header.byte_count;
   return offset <= size && length <= size - offset;
 }
 
@@ -915,7 +896,7 @@ GLTANG_Result gltang_handle_custom_bytes(GLTANG_NativeCall * call, GLTANG_Handle
   if (!custom || !out_bytes || !out_size) {
     return GLTANG_ERR_INVALID;
   }
-  const size_t size = custom->type->descriptor.byte_count;
+  const size_t size = gltang_custom_type(custom)->header.byte_count;
   if (size && !is_operand(call, custom)) {
     // An instance the callback reached on its own (a slot, a container, one it made) is pinned for the rest of the
     // callback, once however many times it is asked for, and let go when the callback's scope closes. An operand is
@@ -1001,17 +982,17 @@ GLTANG_Result gltang_handle_custom_set_error(GLTANG_NativeCall * call, GLTANG_Ha
   }
   // A flag in the header, never traced: no barrier.
   if (is_error) {
-    custom->flags = (uint16_t)(custom->flags | GLTANG_CUSTOM_FLAG_ERROR);
+    custom->engine_flags = (uint16_t)(custom->engine_flags | GLTANG_CUSTOM_FLAG_ERROR);
   }
   else {
-    custom->flags = (uint16_t)(custom->flags & ~GLTANG_CUSTOM_FLAG_ERROR);
+    custom->engine_flags = (uint16_t)(custom->engine_flags & ~GLTANG_CUSTOM_FLAG_ERROR);
   }
   return GLTANG_OK;
 }
 
 bool gltang_handle_custom_is_error(const GLTANG_NativeCall * call, GLTANG_Handle handle) {
   const GLTANG_CustomObject * custom = custom_of(call, handle);
-  return custom && (custom->flags & GLTANG_CUSTOM_FLAG_ERROR) != 0;
+  return custom && (custom->engine_flags & GLTANG_CUSTOM_FLAG_ERROR) != 0;
 }
 
 /* For the tests only; declared in vm/test_hooks.h. */
@@ -1022,12 +1003,13 @@ void * gltang_vm_test_handle_object(const GLTANG_NativeCall * call, GLTANG_Handl
 }
 
 /* For the tests only; declared in vm/test_hooks.h. */
-void * gltang_vm_test_weak_cell(const GLTANG_NativeCall * call, GLTANG_Handle handle, size_t index) {
-  const GLTANG_CustomObject * custom = custom_of(call, handle);
-  if (!custom || index >= custom->slot_count || !gltang_type_weak_slot(custom->type, index)) {
-    return NULL;
+uint64_t gltang_vm_test_weak_word(const GLTANG_NativeCall * call, GLTANG_Handle handle, size_t index) {
+  GLTANG_CustomObject * custom = custom_of(call, handle);
+  const GLTANG_Type * type = custom ? gltang_custom_type(custom) : NULL;
+  if (!type || index >= custom->slot_count || !gltang_type_weak_slot(type, index)) {
+    return 0;
   }
-  return weak_cell(custom, index);
+  return *gltang_custom_slot(custom, type, index);
 }
 
 // ---------------------------------------------------------------------------

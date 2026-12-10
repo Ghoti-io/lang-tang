@@ -1,0 +1,15 @@
+# 280 a weak slot stored without the barrier
+# defect: a store into a weak slot writes the instance's word with a plain assignment, which barrier-verify sees
+# caught by: barrier-verify in the forced torture arm of the weak-slot tests (testCustom_collector)
+#
+--- a/src/vm/handle.c
++++ b/src/vm/handle.c
+@@ -822,7 +822,7 @@
+     // The value itself, in the instance's own word: nothing is allocated, so the instance has not moved. Null
+     // empties it: "never set" again, not "cleared". Written through the barrier, as every weak slot is.
+     GLTANG_CustomObject * holder = custom_of(call, handle);
+-    (void)grheap_store_word(call->exec->heap, holder, gltang_custom_slot(holder, type, index), v);
++    *gltang_custom_slot(holder, type, index) = v; /* planted: no barrier */
+     return GLTANG_OK;
+   }
+   // A container, or an instance of a value type, is copied as every store of

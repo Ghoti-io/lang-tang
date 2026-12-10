@@ -4,8 +4,8 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -750,7 +750,7 @@
-     const GLTANG_Type * type = gltang_vm_custom(b)->type;
+@@ -1018,7 +1018,7 @@
+     const GLTANG_Type * type = gltang_custom_type(gltang_vm_custom(b));
      if (gltang_type_has(type, op)) {
        OpCall oc = OPCALL(type, op, 2, false, is_assignment);
 -      GLTANG_Value args[2] = {b, gltang_vm_temp_at(exec, mark)};

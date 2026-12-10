@@ -260,7 +260,7 @@ GLTANG_API GLTANG_Result gltang_library_add_native(GLTANG_Library * library,
  *
  * @param library An unsealed library.
  * @param name A native member already added.
- * @param continuations The table; entries as in ::GLTANG_TypeDescriptor.
+ * @param continuations The table; entries as in ::GLTANG_TypeTable.
  * @param continuation_count 1 to ::GLTANG_CONTINUATIONS_MAX.
  * @return ::GLTANG_OK; ::GLTANG_ERR_INVALID for a NULL argument, a sealed
  *   library, a member that is not a native, one marked already, an empty or

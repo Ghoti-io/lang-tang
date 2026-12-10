@@ -39,24 +39,53 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <ghoti.io/lang-tang/type.h>
+#include <ghoti.io/runtime-core/b/hosttype.h>
+#include <ghoti.io/runtime-heap/type.h>
 
-/** @brief A type: the registry's copy of a descriptor, and its identity. */
+/** @brief The longest name of a type's heap type: the prefix, the table hash in hex, the version and the name. */
+#define GLTANG_TYPE_HEAP_NAME_MAX (sizeof "lang-tang host " - 1u + 16u + 1u + 10u + 1u + GLTANG_TYPE_NAME_MAX)
+
+/**
+ * @brief A type: the registry's copy of a descriptor, and its identity.
+ *
+ * `heap_header` comes first, so an instance's type pointer (runtime-heap's
+ * `GRHEAP_HostInstance::type`, which is `&heap_header`) is the type's address:
+ * gltang_type_of_header. It is the header the heap is given (registered with
+ * it, and the one every instance points to): the host's header as checked,
+ * with the copied name and weak slots, and with the engine's own finalizer,
+ * `encode` and `decode` in place of the host's, which call the host's (custom.c)
+ * and do what the engine must around them (the registry reference a finalizer
+ * lets go, the type a refusal names). `header` is the host's header as checked,
+ * the one its hooks are given.
+ */
 struct GLTANG_Type {
+  GRCORE_HostType heap_header;           ///< First: what instances and the heap hold.
+  GRCORE_HostType header;                ///< The host's header as runtime-core reads it; `name` and `weak_slots` point at the copies below.
+  GLTANG_TypeTable table;                ///< The host's table as this engine reads it; `continuations` points at the copy below.
+  GRHEAP_Type heap_type;                 ///< The heap type of its instances (runtime-heap's GRHEAP_HOST_INSTANCE_TYPE), named `heap_name`.
   const GLTANG_TypeRegistry * registry;  ///< Not retained: the registry owns the type.
   uint64_t registry_id;                  ///< The registry's, copied so that identity needs no second load.
+  uint64_t generation;                   ///< The registry's generation, likewise.
   char name[GLTANG_TYPE_NAME_MAX + 1u];
   size_t name_length;
+  char heap_name[GLTANG_TYPE_HEAP_NAME_MAX + 1u];  ///< "lang-tang host <hash> <version> <name>": what an image records the heap type as, so that a restore resolves the type by name, version and table hash.
   uint64_t table_hash;
   uint32_t operations;                   ///< Bit GLTANG_TYPE_OP_* for each operation implemented.
-  uint32_t resumable;                    ///< Bit GLTANG_TYPE_OP_* for each operation that may call guest code (descriptor `resumable_ops`, checked).
-  GLTANG_Continuation * continuations;   ///< The copy of the descriptor's table (one block: entries, then names); NULL when it declares none. Owned.
+  uint32_t resumable;                    ///< Bit GLTANG_TYPE_OP_* for each operation that may call guest code (table `resumable_ops`, checked).
+  GLTANG_Continuation * continuations;   ///< The copy of the table's continuations (one block: entries, then names); NULL when it declares none. Owned.
   size_t continuation_count;
-  uint8_t * weak;                        ///< One bit per slot, set for a weak slot (descriptor `weak_slots`, checked); NULL when it declares none. Owned.
+  uint32_t * weak_slots;                 ///< The copy of the header's weak slot indices; NULL when it declares none. Owned.
+  uint32_t * place;                      ///< Where slot i is among the instance's words (runtime-core's grcore_host_type_slot_place); NULL when there is no weak slot, and slot i is word i. Owned.
+  uint8_t * weak;                        ///< One bit per slot, set for a weak slot; NULL when it declares none. Owned.
   uint32_t weak_count;
-  bool value_type;                       ///< `copy_semantics` is GLTANG_COPY_VALUE: an instance is copied where a container is.
-  bool finalizable;                      ///< It has a finalizer: an instance is of the heap type gltang_type_custom_final and holds a reference to the registry.
-  GLTANG_TypeDescriptor descriptor;      ///< The copy, `size` the engine's; `name` points at `name` above; `weak_slots` is NULL (the bits above hold them).
+  bool value_type;                       ///< The header's flag GRCORE_HOST_TYPE_VALUE: an instance is copied where a container is.
+  bool finalizable;                      ///< It has a finalizer: an instance holds a reference to the registry.
 };
+
+/** @brief The type whose `heap_header` an instance points to; NULL for NULL (a finalized instance, or one a restore has not typed yet). */
+static inline const GLTANG_Type * gltang_type_of_header(const GRCORE_HostType * header) {
+  return (const GLTANG_Type *)(const void *)header;
+}
 
 /** @brief An attribute a registry adds to a built-in kind (type.h): get only. */
 typedef struct GLTANG_HostAttribute {
@@ -70,7 +99,8 @@ typedef struct GLTANG_HostAttribute {
 struct GLTANG_TypeRegistry {
   atomic_size_t references;
   atomic_bool sealed;
-  uint64_t id;                           ///< Unique in the process, never reused, never 0.
+  uint64_t id;                           ///< Unique in the process, never reused, never 0; kept by the next generation.
+  uint64_t generation;                   ///< 1, and one more for each next generation.
   bool bindable;                         ///< Holds a type that is not thread_safe: bound to one context.
   atomic_uint_fast64_t bound;            ///< The serial of the context it is bound to, or 0.
   GLTANG_Type ** types;                  ///< Each its own block, so a type's address never changes.
@@ -115,5 +145,26 @@ static inline bool gltang_type_has(const GLTANG_Type * type, GLTANG_TypeOp op) {
 static inline bool gltang_type_weak_slot(const GLTANG_Type * type, size_t index) {
   return type->weak && ((type->weak[index >> 3] >> (index & 7u)) & 1u);
 }
+
+/** @brief Where slot `index` (below the slot count) is among an instance's words. */
+static inline uint32_t gltang_type_slot_place(const GLTANG_Type * type, size_t index) {
+  return type->place ? type->place[index] : (uint32_t)index;
+}
+
+/** @brief The heap type of a type's instances, by the name an image records (types.c, custom.c). */
+static inline const GRHEAP_Type * gltang_type_heap_type(const GLTANG_Type * type) {
+  return &type->heap_type;
+}
+
+/** @brief The weak spec of every instance heap type with weak slots (custom.c): a range, encoded, with the engine's cleared hook. */
+extern const GRHEAP_WeakSpec gltang_custom_weak_spec;
+
+/** @brief Fills a new type's `heap_header`, `heap_type` and `heap_name` (custom.c): called once its header, table and hash are in place. */
+void gltang_vm_type_init_heap(GLTANG_Type * type);
+
+/** @brief The engine's hooks around the host's (custom.c): what `heap_header` holds in place of the host's. */
+void gltang_type_finalize_trampoline(const GRCORE_HostType * type, void * bytes, size_t byte_count);
+GRCORE_Result gltang_type_encode_trampoline(const GRCORE_HostType * type, const void * bytes, uint8_t * out, size_t capacity, size_t * out_length);
+GRCORE_Result gltang_type_decode_trampoline(const GRCORE_HostType * type, const uint8_t * in, size_t length, void * bytes);
 
 #endif /* GHOTI_IO_GLTANG_LIBRARY_TYPES_INTERNAL_H */

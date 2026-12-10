@@ -4,12 +4,12 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -691,7 +691,7 @@
+@@ -1276,7 +1276,7 @@
  
  GLTANG_Value gltang_vm_custom_truth(GLTANG_Execution * exec, GLTANG_Value v) {
    const GLTANG_CustomObject * custom = gltang_vm_custom(v);
--  if (custom->flags & GLTANG_CUSTOM_FLAG_ERROR) {
-+  if (false && custom->flags & GLTANG_CUSTOM_FLAG_ERROR) { /* planted: the flag is not read */
+-  if (custom->engine_flags & GLTANG_CUSTOM_FLAG_ERROR) {
++  if (false && custom->engine_flags & GLTANG_CUSTOM_FLAG_ERROR) { /* planted: the flag is not read */
      // An instance that stands for an error is falsy, and its type is not asked.
      return GLTANG_V_FALSE;
    }
