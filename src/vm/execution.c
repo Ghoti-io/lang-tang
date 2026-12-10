@@ -97,12 +97,20 @@ static void stand_at_the_op(GLTANG_Execution * exec) {
   }
 }
 
+/*
+ * The poll of an operation whose work the program controls: a built-in's paced loop (a copy, a repetition, a
+ * comparison, print, render, a description's materialization) or a host callback's gltang_call_poll. None of
+ * them can pause in the middle (a pause is taken between instructions of the outermost run), so this is
+ * runtime-core's opaque runtime poll: a pause verdict, or one an earlier runtime poll deferred, is a limit
+ * unwind, and the run ends with the keys that asked as its reason. runtime-core's deferring poll (RC-4)
+ * would let each of these run to its end before the pause is taken, which bounds nothing.
+ */
 GLTANG_Status gltang_vm_native_poll(GLTANG_Execution * exec, uint64_t work) {
   if (exec->standing) {
     stand_at_the_op(exec);
   }
   gltang_vm_flush_fuel(exec);
-  GRCORE_Result r = grcore_runtime_poll(exec->context, work, gltang_vm_location(exec));
+  GRCORE_Result r = grcore_runtime_poll_opaque(exec->context, work, gltang_vm_location(exec));
   if (r != GRCORE_OK) {
     exec->unwinding = true;
     return GLTANG_ST_UNWIND;

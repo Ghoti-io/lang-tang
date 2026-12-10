@@ -7,9 +7,9 @@
 #
 --- a/src/vm/execution.c
 +++ b/src/vm/execution.c
-@@ -95,7 +95,7 @@
- }
- 
+@@ -106,7 +106,7 @@
+  * would let each of these run to its end before the pause is taken, which bounds nothing.
+  */
  GLTANG_Status gltang_vm_native_poll(GLTANG_Execution * exec, uint64_t work) {
 -  if (exec->standing) {
 +  if (exec->standing && false) {  /* planted: the operation's identity is not written at the poll */

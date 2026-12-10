@@ -1,0 +1,18 @@
+# 415 a paced operation polls with runtime-core's deferring runtime poll
+# defect: gltang_vm_native_poll calls grcore_runtime_poll (RC-4: a pause verdict is deferred to the next
+#   guest poll) and not the opaque one, so a built-in's paced loop or a host callback runs to its end
+#   past a budget or a pause the host asks for, which bounds nothing
+# caught by: a callback's poll under a posted time request (testHandles, CallPoll.*), and the budget
+#   that stops a long copy (testHost_values, Materialize.ALongCopyIsChargedFuelAndTheBudgetStopsIt)
+#
+--- a/src/vm/execution.c
++++ b/src/vm/execution.c
+@@ -110,7 +110,7 @@
+     stand_at_the_op(exec);
+   }
+   gltang_vm_flush_fuel(exec);
+-  GRCORE_Result r = grcore_runtime_poll_opaque(exec->context, work, gltang_vm_location(exec));
++  GRCORE_Result r = grcore_runtime_poll(exec->context, work, gltang_vm_location(exec));  /* planted: the deferring poll */
+   if (r != GRCORE_OK) {
+     exec->unwinding = true;
+     return GLTANG_ST_UNWIND;

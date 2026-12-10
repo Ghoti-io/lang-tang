@@ -685,6 +685,48 @@ TEST(Persistent, AHostReleasesOneWithTheExecutionOutsideACallbackAndNotOnceTheEx
   EXPECT_EQ(gltang_execution_pin_persistent(context.execution, second, self, &token), GLTANG_ERR_INVALID);
 }
 
+TEST(CallPoll, APauseTheHostAsksForWhileACallbackPollsStopsTheRunAndTheCallbackSeesTheLimit) {
+  // A callback cannot pause in the middle of its C code, so a pause verdict at its poll (here the host's time
+  // request, posted from inside the run as a timer thread would) is a limit unwind, not a pause deferred to the
+  // program's next poll that the callback would run on past. The control posts nothing and finishes.
+  for (bool post : {false, true}) {
+    SCOPED_TRACE(post ? "the time request posted" : "nothing posted");
+    GRCORE_Port * port = nullptr;
+    std::vector<GLTANG_Result> polls;
+    Native n;
+    n.hook = [&](GLTANG_NativeCall * call) {
+      if (post) {
+        EXPECT_EQ(grcore_port_post(port, GRCORE_REQUEST_TIME), GRCORE_OK);
+      }
+      polls.push_back(gltang_call_poll(call, 1));
+      polls.push_back(gltang_call_poll(call, 1));
+      gltang_call_return_integer(call, 7);
+      return true;
+    };
+    Compiled compiled("use f; x = f(); print(x); i = 0; while (i < 50) { i += 1; } print(\"after\");");
+    ASSERT_TRUE(compiled.ok());
+    Context context(compiled.program);
+    ASSERT_TRUE(context.ok());
+    ASSERT_EQ(grcore_context_port(context.context, &port), GRCORE_OK);
+    add(context, "f", n);
+    bool finished = context.execute();
+    grcore_port_release(port);
+    ASSERT_EQ(polls.size(), 2u);
+    if (!post) {
+      EXPECT_TRUE(finished);
+      EXPECT_EQ(polls[0], GLTANG_OK);
+      EXPECT_EQ(polls[1], GLTANG_OK);
+      EXPECT_EQ(context.raw(), "7after");
+      continue;
+    }
+    EXPECT_FALSE(finished);
+    EXPECT_EQ(context.ran, GRCORE_ERR_LIMIT) << "the run unwinds; it is not paused";
+    EXPECT_EQ(polls[0], GLTANG_ERR_LIMIT) << "the callback is told to return at once";
+    EXPECT_EQ(polls[1], GLTANG_ERR_LIMIT) << "and every later poll of it says so too";
+    EXPECT_EQ(context.raw(), "") << "nothing after the callback ran, whatever it answered";
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Values held from another context (the cross-heap handle table)
 // ---------------------------------------------------------------------------

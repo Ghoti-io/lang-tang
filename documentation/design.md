@@ -345,8 +345,18 @@ host's decision, not the program's.
 
 **Natives and the runtime poll.** An operation whose work is proportional to a
 size cannot reach a poll instruction while it works, and AD-21 forbids a native
-from pausing, so it calls `grcore_runtime_poll` every 4,096 bytes of work
-(`GLTANG_POLL_BYTES`). That poll can only vote to unwind. A half-built object is
+from pausing, so it calls `grcore_runtime_poll_opaque` every 4,096 bytes of
+work (`GLTANG_POLL_BYTES`). That poll can only vote to unwind: a pause verdict
+there, or one an earlier runtime poll deferred, is a limit unwind whose reason
+names the keys that asked. It is runtime-core's poll for an operation that
+cannot pause. Its deferring poll (RC-4), which lets a pause wait for the next
+poll of a guest frame, is for a resumable native that returns `PENDING` at a
+work-unit boundary, and none of lang-tang's paced operations can: under it each
+would run to its end past the budget. The host callback's `gltang_call_poll`
+goes through the same poll. Planted 415 (the deferring poll in its place) is
+caught by a callback's poll under a pause the host posts (`testHandles`).
+Pausing such an operation partway, with the instruction run again on resume,
+is not built. A half-built object is
 temp-rooted (the execution's `temps`) while the poll runs, so a collection the
 poll triggers does not free what the operation is building. A runaway
 `[0] * 1000000000` under a small fuel budget therefore ends in a bounded time
@@ -354,7 +364,7 @@ with the limit error, not at the memory ceiling (tested in
 `tests/unit/test_engine.cpp`).
 
 **Memory.** An allocation that returns `GRHEAP_ERR_LIMIT` triggers
-`grcore_runtime_poll`, which runs a collection and counts the memory verdict;
+the same opaque runtime poll, which runs a collection and counts the memory verdict;
 if that votes to unwind, the run unwinds, and otherwise the operation yields the
 error value `Out of memory`, which is preallocated per execution (so producing
 it cannot itself fail). The execution is a root source reporting `roots[]`

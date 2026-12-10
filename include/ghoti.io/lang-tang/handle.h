@@ -210,7 +210,9 @@ GLTANG_API void gltang_call_return_handle(
  * request from the host is honoured while it runs. The poll allows only two
  * verdicts: go on, or stop the run. A stop makes every later call of the
  * callback fail and the run unwinds when the callback returns, whatever it
- * answers. A pause the host asks for is taken at the program's next poll.
+ * answers. A callback cannot pause in the middle of its C code, so a pause
+ * verdict here (a budget that ran out, or a pause the host asks for) is a
+ * stop as well: runtime-core's opaque runtime poll.
  *
  * @may_gc
  * @param work Units of fuel the callback has done since it last polled; at
