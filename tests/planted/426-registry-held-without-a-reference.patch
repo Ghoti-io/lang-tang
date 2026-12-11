@@ -1,0 +1,15 @@
+# 426 the heap is handed the registry without a reference
+# defect: attach hands the heap its registry to hold until the last finalizer but takes no reference for it, so the heap's release is one too many and the registry is freed while the host still holds it
+# caught by: the context-destruction test, on its count of freed registries (testCustom_collector)
+#
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -174,7 +174,7 @@
+   // heap's, so the heap itself is handed the registry and lets it go then (grheap_host_type_hold). It is held before the
+   // first type is registered, and stays held if a later one fails (the heap has no way to forget one).
+   if (registry->count) {
+-    if (grheap_host_type_hold(execution->heap, release_held_registry, gltang_type_registry_retain(registry)) != GRHEAP_OK) {
++    if (grheap_host_type_hold(execution->heap, release_held_registry, registry) != GRHEAP_OK) { /* planted: no reference */
+       gltang_type_registry_release(registry);
+       return GLTANG_ERR_OOM;
+     }

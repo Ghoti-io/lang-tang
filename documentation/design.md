@@ -1511,12 +1511,15 @@ increment) and the hook lets it go after the finalizer (a decrement, which can f
 process allocator it was made with, never a context's). The registry, its descriptors, `user` and whatever the
 host keeps alive with them outlive every instance that needs them, including after the host let its own
 reference go, and the execution need not force a collection at teardown (which could not reach a pinned or
-conservatively found object anyway). The heap holds each attached type's heap
-type until it is destroyed, which can be after the registry's last instance has gone, so the execution keeps a
-reference to every registry it registered with the heap and lets them go when its key is destroyed; the context's
-keys destroyed between the heap's and the execution's could still reach a type whose registry is gone, a window
-runtime-core's type registry (its pins are released after every slot destructor) closes when lang-tang
-moves onto it. A collection forgets an instance's stable ID before the hook runs, so a host
+conservatively found object anyway). The heap reads each registered type until it is destroyed, which can be
+after the registry's last instance has gone and is always after the execution's key (registered after the
+heap's, so destroyed before it). So the heap itself is handed a reference to every registry whose types are
+registered with it (`grheap_host_type_hold`, taken before the first type is registered and kept if a later one
+fails) and lets it go after its last finalizer has run. The execution's key used to hold those references and
+release them when it was destroyed, which left the registry freed while the heap still ran finalizers of
+instances of its types, and left every key destroyed between the two able to reach a type whose registry was
+gone. runtime-core's type registry (RC-8, whose pins are released after every key destructor) would close the
+same window when lang-tang moves onto it; the heap's hold closes it now. A collection forgets an instance's stable ID before the hook runs, so a host
 that keys its own table by ID writes the ID into the bytes when it asks for it. The alternative, copying the
 finalizer and `user` into each instance (16 bytes) and requiring the host to keep its module loaded, was not
 taken.

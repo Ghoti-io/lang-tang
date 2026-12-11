@@ -130,23 +130,9 @@ static bool clashes(const GLTANG_Execution * exec, const GLTANG_HandleState * hs
   return false;
 }
 
-/** Makes room for one more registry in the list the key destructor releases; false when memory is out. */
-static bool heap_registries_reserve(GLTANG_Execution * exec) {
-  GLTANG_HeapRegistries * list = exec->heap_registries;
-  if (list && list->count < list->capacity) {
-    return true;
-  }
-  size_t grown = list ? list->capacity * 2u : 4u;
-  GLTANG_HeapRegistries * bigger = gcu_allocator_realloc(exec->allocator, list, sizeof(GLTANG_HeapRegistries) + grown * sizeof(GLTANG_TypeRegistry *));
-  if (!bigger) {
-    return false;
-  }
-  if (!list) {
-    bigger->count = 0;
-  }
-  bigger->capacity = grown;
-  exec->heap_registries = bigger;
-  return true;
+/** Lets go of a registry the heap held for its types (grheap_host_type_hold). */
+static void release_held_registry(void * registry) {
+  gltang_type_registry_release(registry);
 }
 
 GLTANG_Result gltang_execution_attach_types(GLTANG_Execution * execution, GLTANG_TypeRegistry * registry) {
@@ -174,9 +160,6 @@ GLTANG_Result gltang_execution_attach_types(GLTANG_Execution * execution, GLTANG
     hs->registries = bigger;
     hs->registry_capacity = grown;
   }
-  if (registry->count && !heap_registries_reserve(execution)) {
-    return GLTANG_ERR_OOM;
-  }
   // A registry of thread-unsafe types belongs to the first context that takes
   // it; the binding is checked before anything is changed, so a refusal leaves
   // the registry as it was.
@@ -187,20 +170,21 @@ GLTANG_Result gltang_execution_attach_types(GLTANG_Execution * execution, GLTANG
     return GLTANG_ERR_INVALID;
   }
   // Its types are registered with the heap: what an instance is made of, and what an image's instance is resolved to.
-  // The heap keeps a registered type while it lives, so the registry is held for it from the first one registered,
-  // even when a later one fails (the heap has no way to forget one); the key destructor lets it go.
-  GLTANG_Result result = GLTANG_OK;
-  size_t registered = 0;
-  for (size_t i = 0; i < registry->count && result == GLTANG_OK; ++i) {
-    GRHEAP_Result r = grheap_host_type_register(execution->heap, &registry->types[i]->heap_header);
-    if (r == GRHEAP_OK) {
-      ++registered;
-    } else {
-      result = r == GRHEAP_ERR_OOM ? GLTANG_ERR_OOM : GLTANG_ERR_INVALID;
+  // The heap reads a registered type until its last finalizer has run, and this execution's key is destroyed before the
+  // heap's, so the heap itself is handed the registry and lets it go then (grheap_host_type_hold). It is held before the
+  // first type is registered, and stays held if a later one fails (the heap has no way to forget one).
+  if (registry->count) {
+    if (grheap_host_type_hold(execution->heap, release_held_registry, gltang_type_registry_retain(registry)) != GRHEAP_OK) {
+      gltang_type_registry_release(registry);
+      return GLTANG_ERR_OOM;
     }
   }
-  if (registered) {
-    execution->heap_registries->items[execution->heap_registries->count++] = gltang_type_registry_retain(registry);
+  GLTANG_Result result = GLTANG_OK;
+  for (size_t i = 0; i < registry->count && result == GLTANG_OK; ++i) {
+    GRHEAP_Result r = grheap_host_type_register(execution->heap, &registry->types[i]->heap_header);
+    if (r != GRHEAP_OK) {
+      result = r == GRHEAP_ERR_OOM ? GLTANG_ERR_OOM : GLTANG_ERR_INVALID;
+    }
   }
   if (result != GLTANG_OK) {
     return result;

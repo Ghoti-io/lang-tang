@@ -91,18 +91,6 @@
 #include "../library/types_internal.h"
 #include "string_layout.h"
 
-/**
- * @brief The registries an execution has registered types of with its heap
- *   (custom.c), each retained once for that: the heap reads a registered type
- *   while it lives, so these are let go only by the execution's key
- *   destructor, never by an early gltang_execution_destroy.
- */
-typedef struct GLTANG_HeapRegistries {
-  size_t count;
-  size_t capacity;
-  GLTANG_TypeRegistry * items[];
-} GLTANG_HeapRegistries;
-
 /** @brief One output segment: bytes from `offset` carry `type`. */
 typedef struct GLTANG_OutputSegment {
   size_t offset;
@@ -646,7 +634,6 @@ struct GLTANG_Execution {
   size_t sink_delivered;        ///< Bytes of the main output already given to the sink.
   char * snapshot_refused_name; ///< The type the last take or restore refused for, or NULL: what gltang_snapshot_refused_type_name answers. Allocated at the refusal (a pointer, not a buffer: the execution stays inside the allocator's per-thread cache size), freed at the next take or restore and at destroy.
   uint32_t snapshot_refused_version;
-  GLTANG_HeapRegistries * heap_registries; ///< The registries whose types are registered with the heap (custom.c), each retained once for it; released by the key destructor only, as late as the engine can, since the heap keeps those types while it lives. NULL until the first attach.
   uint64_t generators;          ///< Generators this execution has made: the next one takes draw `1 + generators` of the context's seed (draw 0 is the engine's hash seed). In a snapshot.
   const char * name;            ///< The main template's name, for the error list; NULL for the default.
   char * name_storage;          ///< Owns `name`.

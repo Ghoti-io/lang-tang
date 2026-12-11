@@ -35,6 +35,7 @@
 #include <ghoti.io/runtime-heap/roots.h>
 
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <set>
@@ -654,6 +655,7 @@ struct Out {
   bool boolean = false;
   GLTANG_JitStats jit{};
   uint64_t moved = 0;          ///< Objects the relocating heap moved (0 when it is not relocating).
+  uint64_t stayed_conservative = 0;  ///< Objects the relocating heap left in place for a conservative hit.
   uint64_t frees = 0;          ///< Objects the heap freed by the end of the run.
   uint64_t memory_peak = 0;    ///< The context's memory peak.
   uint64_t fuel = 0;           ///< The fuel the run used.
@@ -739,6 +741,7 @@ Out run(const std::string & source, Probe & probe, const Config & config = Confi
     std::memset(&moved, 0, sizeof moved);
     if (grheap_relocation_stats(context.heap, &moved) == GRHEAP_OK) {
       out.moved = moved.moved;
+      out.stayed_conservative = moved.stayed_conservative;
     }
 #endif
     if (after) {
@@ -1070,9 +1073,12 @@ TEST(WeakSlots, AWeakSlotNeverKeepsItsTargetAndACollectionLeavesTheClearedMarkIn
 }
 
 TEST(WeakSlots, AWeakTargetThatMovesIsReadAtItsNewAddress) {
-  // Under the relocation arm every collection moves every unpinned object: the target and the instance; the target's
-  // address is read before and after a collection, and differs then (it is the same otherwise). The instance is
-  // reached through another's slot, so it is not an operand of the call, which would pin it.
+  // Under the relocation arm every collection moves every object that no pin and no conservative hit holds: the target
+  // and the instance; the target's address is read before and after a collection, and differs then (it is the same
+  // otherwise). The instance is reached through another's slot, so it is not an operand of the call, which would pin it.
+  // A conservative hit is the one exemption the heap documents, and which words the native stack still holds when the
+  // collection runs (a stale copy of the address the first read left) is not the test's to decide: when the address did
+  // not change, the heap must have counted a conservative hit, and the reads through the weak slot must still be right.
   for (const Config & arm : collector_arms()) {
     Probe probe;
     Out o = run(USE "o = c.node(); c.set(o, 1, c.node()); x = c.res(11); y = c.node(); c.settag(y, 12); "
@@ -1081,7 +1087,14 @@ TEST(WeakSlots, AWeakTargetThatMovesIsReadAtItsNewAddress) {
                 "s + [c.tag(c.get(n, 0)), c.same(c.get(n, 0), x), c.tag(c.get(n, 2)), c.same(c.get(n, 2), y), c.addr(x) != before];",
                 probe, arm);
     ASSERT_TRUE(o.finished) << o.described;
-    EXPECT_EQ(o.described, std::string("[0, 0, 11, true, 12, true, ") + (relocation_requested() ? "true" : "false") + "]");
+    const std::string head = "[0, 0, 11, true, 12, true, ";
+    if (relocation_requested() && o.described == head + "true]") {
+      continue;
+    }
+    EXPECT_EQ(o.described, head + "false]");
+    if (relocation_requested()) {
+      EXPECT_GT(o.stayed_conservative, 0u) << "the target stayed at its address, and nothing was pinned: only a conservative hit allows that";
+    }
   }
 }
 
@@ -1726,6 +1739,37 @@ TEST(Identity, AnIdFindsItsInstanceAfterItMovesAndIsRefusedOnceItDies) {
     EXPECT_EQ(o.described, "[true, true, true, true, true, true, " + refused + ", " + refused + ", " + refused + "]");
     if (relocation_requested() && arm.torture == 1) {
       EXPECT_GT(o.moved, 0u);
+    }
+  }
+}
+
+TEST(Identity, AnIdentityHashIsUnchangedByEveryMoveOfManyInstances) {
+  // Thirty-two instances, each hashed and its address read before a collection and again after it; under relocation
+  // each one's hash must be what it was. How many moved is counted, not assumed. Under relocation torture, which moves
+  // objects at every collection point, an instance was measured at the same address at both hash reads, so a hash taken
+  // from the address passes there; the planted check of that defect runs this test with relocation and no torture,
+  // where every instance was measured to move.
+  constexpr int kCount = 32;
+  for (const Config & arm : collector_arms()) {
+    Probe probe;
+    Out o = run(USE "n = 32; xs = []; i = 0; while (i < n) { xs[i] = c.node(); i = i + 1; } "
+                "hs = []; addrs = []; i = 0; while (i < n) { hs[i] = c.ihash(xs[i]); addrs[i] = c.addr(xs[i]); i = i + 1; } "
+                "c.collect(); "
+                "kept = 0; moved = 0; i = 0; "
+                "while (i < n) { if (c.ihash(xs[i]) == hs[i]) { kept = kept + 1; } if (c.addr(xs[i]) != addrs[i]) { moved = moved + 1; } i = i + 1; } "
+                "[kept, moved];",
+                probe, arm);
+    ASSERT_TRUE(o.finished) << o.described;
+    int kept = -1;
+    int moved = -1;
+    ASSERT_EQ(std::sscanf(o.described.c_str(), "[%d, %d]", &kept, &moved), 2) << o.described;
+    EXPECT_EQ(kept, kCount) << "every instance's identity hash is the same after the collection: " << o.described;
+    if (relocation_requested()) {
+      EXPECT_GT(moved, 0) << "no instance moved, so the hashes were never put to the test: " << o.described;
+      EXPECT_GE(static_cast<uint64_t>(moved) + o.stayed_conservative, static_cast<uint64_t>(kCount))
+          << "an instance that stayed where it was had no conservative hit to keep it there";
+    } else {
+      EXPECT_EQ(moved, 0) << o.described;
     }
   }
 }
