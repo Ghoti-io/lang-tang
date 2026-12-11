@@ -84,7 +84,10 @@ struct GLTANG_Type {
 
 /** @brief The type whose `heap_header` an instance points to; NULL for NULL (a finalized instance, or one a restore has not typed yet). */
 static inline const GLTANG_Type * gltang_type_of_header(const GRCORE_HostType * header) {
-  return (const GLTANG_Type *)(const void *)header;
+  if (header == NULL) {
+    return NULL;
+  }
+  return (const GLTANG_Type *)((uintptr_t)header - offsetof(GLTANG_Type, heap_header));
 }
 
 /** @brief An attribute a registry adds to a built-in kind (type.h): get only. */
