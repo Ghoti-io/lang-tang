@@ -1,0 +1,15 @@
+# 427 a callback's dispatch step is the one before it
+# defect: entering a callback does not record its dispatch step, so the poll identity inside it carries a stale one
+# caught by: the reflected-operator and print steps (testPoll_identity)
+#
+--- a/src/vm/vm_internal.h
++++ b/src/vm/vm_internal.h
+@@ -793,7 +793,7 @@
+     return false;
+   }
+   exec->callback = GLTANG_CALLBACK_ENTERED;
+-  exec->callback_step = step;
++  (void)step; /* planted: the step of the callback before */
+   return true;
+ }
+ 

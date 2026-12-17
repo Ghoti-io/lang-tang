@@ -247,7 +247,9 @@ GLTANG_Value gltang_vm_member_value(GLTANG_Execution * exec, const GLTANG_Librar
       call.exec = exec;
       const bool outer_in_host = exec->in_host;
       exec->in_host = true;
+      const bool own = gltang_vm_callback_enter(exec, 0);
       bool available = member->native(&call, member->user);
+      gltang_vm_callback_leave(exec, own);
       exec->in_host = outer_in_host;
       if (!available) {
         gltang_vm_scope_close(&call);
@@ -691,6 +693,7 @@ static GLTANG_Value run_resumable_native(GLTANG_Execution * exec, GLTANG_Value c
     exec->in_host = true;
     bool worked;
     GLTANG_OpStatus status = GLTANG_OP_OK;
+    const bool own = gltang_vm_callback_enter(exec, 0);
     if (continuing) {
       GLTANG_Handle h_state;
       GLTANG_Handle h_result;
@@ -705,6 +708,7 @@ static GLTANG_Value run_resumable_native(GLTANG_Execution * exec, GLTANG_Value c
     else {
       worked = member->native(&call, member->user);
     }
+    gltang_vm_callback_leave(exec, own);
     exec->in_host = outer_in_host;
     GLTANG_HandleState * hs = exec->handles;
     const bool requested = hs && hs->request.made;
@@ -748,6 +752,7 @@ static GLTANG_Value run_resumable_native(GLTANG_Execution * exec, GLTANG_Value c
       if (record == GLTANG_V_UNWIND || record == exec->roots[GLTANG_ROOT_OOM]) {
         return record;
       }
+      (void)gltang_vm_callback_wait(exec, 0);
       ++hs->suspensions;
       exec->request_made = true;
       return GLTANG_V_UNWIND;
@@ -762,7 +767,11 @@ static GLTANG_Value run_resumable_native(GLTANG_Execution * exec, GLTANG_Value c
     for (uint32_t i = 0; i < request_argc; ++i) {
       nested_args[i] = extra[N_ARGS + i];
     }
+    const bool waiting = gltang_vm_callback_wait(exec, 0);
     GLTANG_Value answer = gltang_vm_call_guest(exec, extra[N_CALLEE], request_argc, nested_args);
+    if (waiting) {
+      gltang_vm_callback_unmark(exec);
+    }
     if (answer == GLTANG_V_UNWIND) {
       return answer;
     }
@@ -823,7 +832,9 @@ static GLTANG_Value run_native(GLTANG_Execution * exec, GLTANG_Value callee, siz
   // one is still running when the inner returns, so the flag goes back as it was.
   const bool outer_in_host = exec->in_host;
   exec->in_host = true;
+  const bool own = gltang_vm_callback_enter(exec, 0);
   bool worked = member->native(&call, member->user);
+  gltang_vm_callback_leave(exec, own);
   exec->in_host = outer_in_host;
   GLTANG_Value result = call_result(exec, &call, worked);
   // Last, so that a nested call the native made does not leave its own status here.

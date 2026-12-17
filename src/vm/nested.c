@@ -121,6 +121,10 @@ GLTANG_Value gltang_vm_call_guest(GLTANG_Execution * exec, GLTANG_Value function
   // own operations only.
   const bool saved_standing = exec->standing;
   exec->standing = false;
+  // The same for a callback that is running: the nested run's callbacks are their own frames'.
+  const uint8_t saved_callback = exec->callback;
+  const uint32_t saved_callback_step = exec->callback_step;
+  exec->callback = GLTANG_CALLBACK_NONE;
   exec->run_base_frames = base;
   exec->run_base_act = exec->act;
   exec->run_base_temps = exec->temp_count;
@@ -137,6 +141,8 @@ GLTANG_Value gltang_vm_call_guest(GLTANG_Execution * exec, GLTANG_Value function
   exec->current_function = saved_function;
   exec->current_offset = saved_offset;
   exec->standing = saved_standing;
+  exec->callback = saved_callback;
+  exec->callback_step = saved_callback_step;
   GLTANG_Value result = step == GRCORE_STEP_FINISHED ? exec->nested_value : GLTANG_V_UNWIND;
   if (step == GRCORE_STEP_PAUSED) {
     // Cannot happen: the record is nested, so a pause verdict was an unwind. If it

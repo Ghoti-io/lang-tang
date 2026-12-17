@@ -243,6 +243,8 @@ static bool __attribute__((noinline)) pending_step(GLTANG_Execution * exec, GRCO
     }
     GLTANG_PendingObject * record = gltang_object(exec->pending_top);
     gltang_vm_pending_deliver(exec, value);
+    // The wait is over (gltang_vm_callback_wait); a continuation marks its own polls afresh.
+    (void)grcore_stack_callback_end(stack, frame);
     const size_t pc = (size_t)S[GLTANG_F_PC];
     exec->current_function = GLTANG_FN_INDEX(fword);
     exec->current_offset = (uint32_t)pc;

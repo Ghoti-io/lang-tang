@@ -214,6 +214,11 @@ GLTANG_API void gltang_call_return_handle(
  * verdict here (a budget that ran out, or a pause the host asks for) is a
  * stop as well: runtime-core's opaque runtime poll.
  *
+ * The poll's identity is that of the operation that called the callback,
+ * extended by the dispatch step and by how many polls the callback made before
+ * this one (`grcore_context_poll_identity` and `grcore_context_poll_callback`,
+ * from a poll handler).
+ *
  * @may_gc
  * @param work Units of fuel the callback has done since it last polled; at
  *   least one is charged.

@@ -648,6 +648,13 @@ struct GLTANG_Execution {
   /// else is stored for an operation that does not poll. A nested run clears it for its own frames
   /// and puts it back (nested.c).
   bool standing;
+  /// Whether a host callback is running (GLTANG_CALLBACK_*), and the dispatch step it was called
+  /// at. The poll identity inside it (the frame's step and callback poll index) is runtime-core's
+  /// and is kept there; these say only whether the frame has yet to be told, which is done at the
+  /// callback's first runtime poll (gltang_vm_native_poll), so a callback that does not poll writes
+  /// nothing. A nested run clears it for its own frames and puts it back (nested.c).
+  uint8_t callback;
+  uint32_t callback_step;
   uint64_t pending_fuel;        ///< Charged to the context at the next poll.
   uint32_t native_status;       ///< What the last native call asked of compiled code (GLTANG_NATIVE_STATUS_*); set by the shared wrapper, read by the compiled call's thunk.
   bool native_gc_seam;          ///< Test seam: the shared wrapper collects once its record is open (entering a nested activation is a GC point, AD-17).
@@ -767,6 +774,49 @@ GLTANG_Execution * gltang_vm_execution_of(const GRCORE_Context * context);
  *   marked as unwinding).
  */
 GLTANG_Status gltang_vm_native_poll(GLTANG_Execution * exec, uint64_t work);
+
+/** GLTANG_Execution::callback: no host callback is running. */
+#define GLTANG_CALLBACK_NONE 0u
+/** A host callback is running and has not polled: the frame says nothing of it yet. */
+#define GLTANG_CALLBACK_ENTERED 1u
+/** It has polled: the top guest frame carries its dispatch step and poll index. */
+#define GLTANG_CALLBACK_MARKED 2u
+
+/**
+ * A host callback is about to be called at dispatch step `step` (a continuation too, at its record's
+ * step, which restarts the poll index). True if it is the operation's own callback, which must then
+ * be given to gltang_vm_callback_leave. False for one called from inside another on the same frame
+ * (a `copy` made by the handle API, say): its polls are the outer callback's, counted on.
+ */
+static inline bool gltang_vm_callback_enter(GLTANG_Execution * exec, uint32_t step) {
+  if (exec->callback != GLTANG_CALLBACK_NONE) {
+    return false;
+  }
+  exec->callback = GLTANG_CALLBACK_ENTERED;
+  exec->callback_step = step;
+  return true;
+}
+
+/** Ends the mark of the top guest frame (grcore_stack_callback_end); nothing for a frame without one. */
+void gltang_vm_callback_unmark(GLTANG_Execution * exec);
+
+/** The callback returned (`own`: what gltang_vm_callback_enter answered). Polls after it are the engine's. */
+static inline void gltang_vm_callback_leave(GLTANG_Execution * exec, bool own) {
+  if (own) {
+    if (exec->callback == GLTANG_CALLBACK_MARKED) {
+      gltang_vm_callback_unmark(exec);
+    }
+    exec->callback = GLTANG_CALLBACK_NONE;
+  }
+}
+
+/**
+ * The operation's callback returned having asked for a guest call: the top guest frame waits inside
+ * dispatch step `step` with poll index 0 (AD-23), so a walk or a snapshot made while the callee runs
+ * says where the value goes. gltang_vm_callback_unmark ends the wait. False, and nothing written,
+ * inside another callback or outside a run.
+ */
+bool gltang_vm_callback_wait(GLTANG_Execution * exec, uint32_t step);
 
 /** Polls the runtime for `native`, charging `work` fuel (at least the poll). */
 GLTANG_Status gltang_vm_native_poll_as(GLTANG_Execution * exec, GLTANG_NativeId native, uint64_t work);

@@ -8,7 +8,8 @@
  * It registers an OBSERVE handler with runtime-core, plus a request kind that
  * is posted once and stays pending, so that every poll takes the slow path and
  * the handler runs at each of them (the fast path runs nothing). Per poll it
- * records the verdict and, for each frame, the depth, the poll identity, the
+ * records the verdict and, for each frame, the depth, the poll identity (with
+ * the place inside a host callback: step, callback poll index), the
  * location (file and line), the slot count, each slot's kind and inspected
  * text, and each scope's kind and name and each variable's name and inspected
  * text. It reads the frame walk and nothing else: never the engine's own
@@ -99,6 +100,7 @@ struct FrameRecord {
   std::string engine;
   uint64_t function = 0;  ///< The poll identity's function word.
   uint64_t offset = 0;    ///< The poll identity's offset.
+  GRCORE_CallbackPosition position = {0, 0, 0, 0};  ///< The rest of the identity inside a host callback (AD-18): step, poll index, continuation.
   std::string file;
   int line = 0;
   size_t slot_count = 0;
@@ -186,12 +188,20 @@ inline bool capture(const GRCORE_Context * context, std::vector<FrameRecord> * o
     return false;
   }
   GRCORE_AbstractFrame frame;
+  // The walk gives no frame reference, so the callback positions are read down the guest stack beside it,
+  // innermost first as the walk goes.
+  const GRCORE_Stack * stack = grcore_context_stack(context);
+  GRCORE_FrameRef ref = grcore_stack_top(stack);
   while (grcore_frame_walk_next(&walk, &frame)) {
     FrameRecord rec;
     rec.depth = frame.depth;
     rec.engine = frame.descriptor && frame.descriptor->name ? frame.descriptor->name : "";
     rec.function = frame.identity.function;
     rec.offset = frame.identity.offset;
+    if (ref.offset) {
+      (void)grcore_stack_callback_position(stack, ref, &rec.position);
+      ref = grcore_stack_caller(stack, ref);
+    }
     rec.file = frame.location.file ? frame.location.file : "";
     rec.line = frame.location.line;
     rec.slot_count = frame.slot_count;
@@ -405,6 +415,14 @@ inline bool compare_frames(const FrameRecord & a, const FrameRecord & b, size_t 
   }
   if (a.function != b.function || a.offset != b.offset) {
     return at("poll identity", std::to_string(a.function) + "/" + std::to_string(a.offset), std::to_string(b.function) + "/" + std::to_string(b.offset));
+  }
+  const GRCORE_CallbackPosition & p = a.position;
+  const GRCORE_CallbackPosition & q = b.position;
+  if (p.in_callback != q.in_callback || p.step != q.step || p.poll_index != q.poll_index || p.continuation != q.continuation) {
+    auto text = [](const GRCORE_CallbackPosition & c) {
+      return std::to_string(c.in_callback) + " step " + std::to_string(c.step) + " index " + std::to_string(c.poll_index) + " continuation " + std::to_string(c.continuation);
+    };
+    return at("callback position", text(p), text(q));
   }
   if (a.file != b.file || a.line != b.line) {
     return at("location", where(a), where(b));

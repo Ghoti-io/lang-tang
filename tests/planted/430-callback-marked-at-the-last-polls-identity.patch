@@ -1,0 +1,16 @@
+# 430 a callback is marked on the identity the frame was left with
+# defect: a callback's first poll marks the frame without writing the operation's identity first, so it reports the last poll's place with the callback's step
+# caught by: the lines of the callback polls (testPoll_identity)
+#
+--- a/src/vm/execution.c
++++ b/src/vm/execution.c
+@@ -118,8 +118,7 @@
+   if (!top.offset) {
+     return false;
+   }
+-  exec->standing = false;
+-  write_identity(exec, stack, top);
++  exec->standing = false; /* planted: the operation's identity is not written */
+   return grcore_stack_callback_begin(stack, top, step) == GRCORE_OK;
+ }
+ 

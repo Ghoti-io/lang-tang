@@ -1,0 +1,15 @@
+# 428 the frame stays inside a callback that returned
+# defect: a callback's return does not end its mark, so the engine's own polls after it in the same operation report its step
+# caught by: the engine's poll after a callback (testPoll_identity)
+#
+--- a/src/vm/vm_internal.h
++++ b/src/vm/vm_internal.h
+@@ -804,7 +804,7 @@
+ static inline void gltang_vm_callback_leave(GLTANG_Execution * exec, bool own) {
+   if (own) {
+     if (exec->callback == GLTANG_CALLBACK_MARKED) {
+-      gltang_vm_callback_unmark(exec);
++      /* planted: the frame still says it is inside the callback */
+     }
+     exec->callback = GLTANG_CALLBACK_NONE;
+   }

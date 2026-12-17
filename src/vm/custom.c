@@ -622,6 +622,8 @@ static bool __attribute__((noinline)) bracket_request(GLTANG_Execution * exec, c
     }
     else {
       // The record is the innermost; the callee is started from the interpreter's own loop.
+      // Until its value is delivered the frame waits inside this step.
+      (void)gltang_vm_callback_wait(exec, step);
       ++hs->suspensions;
       exec->request_made = true;
       *result = GLTANG_V_UNWIND;
@@ -778,7 +780,9 @@ static inline __attribute__((always_inline)) GLTANG_Value bracket_impl(GLTANG_Ex
     // execution (the setters refuse), as in a native.
     const bool outer_in_host = exec->in_host;
     exec->in_host = true;
+    const bool own = gltang_vm_callback_enter(exec, step);
     status = continuing ? run_continuation(&call, oc, stage->index, h_state, h_result) : run_callback(&call, oc, h);
+    gltang_vm_callback_leave(exec, own);
     exec->in_host = outer_in_host;
   }
   GLTANG_Value result = GLTANG_V_NULL;
@@ -884,7 +888,11 @@ static GLTANG_Value __attribute__((noinline)) invoke_nested(GLTANG_Execution * e
       gltang_vm_temp_release(exec, mark);
       return exec->roots[GLTANG_ROOT_OOM];
     }
+    const bool waiting = gltang_vm_callback_wait(exec, step);
     GLTANG_Value answer = gltang_vm_call_guest(exec, stage->callee, stage->argc, stage->args);
+    if (waiting) {
+      gltang_vm_callback_unmark(exec);
+    }
     if (answer == GLTANG_V_UNWIND || !gltang_vm_temp_push(exec, answer)) {
       GLTANG_Value failed = answer == GLTANG_V_UNWIND ? GLTANG_V_UNWIND : exec->roots[GLTANG_ROOT_OOM];
       gltang_vm_temp_release(exec, mark);

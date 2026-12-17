@@ -76,6 +76,13 @@ GRCORE_Location gltang_vm_location(const GLTANG_Execution * exec) {
   return where;
 }
 
+/** Writes the identity of the operation being run into the top guest frame: its function, at `current_offset`. */
+static void write_identity(GLTANG_Execution * exec, GRCORE_Stack * stack, GRCORE_FrameRef top) {
+  const uint64_t * slots = grcore_stack_slots(stack, top);
+  // A live top frame: the setter cannot refuse it.
+  (void)grcore_stack_set_identity(stack, top, (GRCORE_PollIdentity){slots[GLTANG_F_FUNCTION], exec->current_offset, exec->engine});
+}
+
 /**
  * The poll identity of an operation that stands (`exec->standing`), written now that a poll inside it
  * is about to happen: the top guest frame, which is the operation's (the interpreter's frame, or the
@@ -92,10 +99,40 @@ static void stand_at_the_op(GLTANG_Execution * exec) {
   GRCORE_Stack * stack = grcore_context_stack(exec->context);
   GRCORE_FrameRef top = grcore_stack_top(stack);
   if (top.offset) {
-    const uint64_t * slots = grcore_stack_slots(stack, top);
-    // A live top frame: the setter cannot refuse it.
-    (void)grcore_stack_set_identity(stack, top, (GRCORE_PollIdentity){slots[GLTANG_F_FUNCTION], exec->current_offset, exec->engine});
+    write_identity(exec, stack, top);
   }
+}
+
+/*
+ * The top guest frame is inside dispatch step `step` of the operation at `current_offset`. The
+ * identity is written first: core ends a callback's mark when the frame records another position,
+ * so a later write of this same one keeps it. Outside a run there is no operation to name (a
+ * paused frame must stay as it paused), and nothing is written.
+ */
+static bool mark_callback(GLTANG_Execution * exec, uint32_t step) {
+  if (exec->state != GLTANG_EXECUTION_RUNNING) {
+    return false;
+  }
+  GRCORE_Stack * stack = grcore_context_stack(exec->context);
+  GRCORE_FrameRef top = grcore_stack_top(stack);
+  if (!top.offset) {
+    return false;
+  }
+  exec->standing = false;
+  write_identity(exec, stack, top);
+  return grcore_stack_callback_begin(stack, top, step) == GRCORE_OK;
+}
+
+void gltang_vm_callback_unmark(GLTANG_Execution * exec) {
+  GRCORE_Stack * stack = grcore_context_stack(exec->context);
+  GRCORE_FrameRef top = grcore_stack_top(stack);
+  if (top.offset) {
+    (void)grcore_stack_callback_end(stack, top);
+  }
+}
+
+bool gltang_vm_callback_wait(GLTANG_Execution * exec, uint32_t step) {
+  return exec->callback == GLTANG_CALLBACK_NONE && mark_callback(exec, step);
 }
 
 /*
@@ -107,7 +144,11 @@ static void stand_at_the_op(GLTANG_Execution * exec) {
  * would let each of these run to its end before the pause is taken, which bounds nothing.
  */
 GLTANG_Status gltang_vm_native_poll(GLTANG_Execution * exec, uint64_t work) {
-  if (exec->standing) {
+  // A callback's first poll: the frame is told before core counts it.
+  if (exec->callback == GLTANG_CALLBACK_ENTERED && mark_callback(exec, exec->callback_step)) {
+    exec->callback = GLTANG_CALLBACK_MARKED;
+  }
+  else if (exec->standing) {
     stand_at_the_op(exec);
   }
   gltang_vm_flush_fuel(exec);

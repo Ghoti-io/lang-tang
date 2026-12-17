@@ -343,6 +343,47 @@ the frames it pops, `gltang_execution_unwound_frames` reports them, and the run
 ends with `GRCORE_ERR_LIMIT` (and the state `UNWOUND`). Pause and unwind are the
 host's decision, not the program's.
 
+**The poll identity inside a host callback.** A poll made while a host callback
+runs (a native, a resumable native, a handle factory, a type's operation or
+attribute, or a continuation) has the identity of the operation, extended by
+runtime-core's `GRCORE_CallbackPosition`: the **dispatch step** (the table under
+"Guest calls from host callbacks"; 0 for a native or a factory) and the
+**callback poll index**, which counts the runtime polls made since the callback
+was entered, restarting at 0 in a continuation. A consumer reads it at a poll
+with `grcore_context_poll_identity` and `grcore_context_poll_callback`. Core
+keeps the position in the guest frame and the guest stack's snapshot carries it;
+the engine only says when a callback begins and ends
+(`grcore_stack_callback_begin`, `_end`). The rules:
+
+- The frame is told at the callback's first poll, not at its entry, so a
+  callback that does not poll writes nothing. Both tiers call a callback through
+  the same C code, so they read alike.
+- Every runtime poll before the callback returns is counted, those of the handle
+  API's paced constructors included. The answer is made into a value after it
+  returns, and the polls of that are the operation's, outside the callback.
+- A callback made from inside another on the same frame (a value type's `copy`
+  made by a handle store) is part of the outer one: its polls count on the outer
+  index, so no index names two polls of one invocation.
+- A dispatch step is a place in the instruction's dispatch, so where an engine
+  loop inside one instruction calls the same operation for many elements
+  (equality or rendering of a container), each of those invocations has that
+  place, and the identity names a site visited more than once, as a loop's back
+  edge is.
+- A callback that asked for a guest call leaves its frame inside the step, at
+  index 0, until the value is delivered: a pause, a walk or a snapshot in the
+  callee shows where the value goes.
+- The position's `continuation` field stays 0: core numbers a continuation when
+  it resumes its own continuation record, and this engine's pending records are
+  not core's. So the k-th poll of a callback's body and the k-th poll of its
+  continuation at the same step read alike.
+
+`tests/unit/test_poll_identity.cpp` reads the identity at every such poll on the
+interpreter and with every function compiled, and carries a waiting frame
+through a context snapshot; the frame-differential observer compares the
+position of every frame at every poll. Planted 427 (a stale step), 428 (the mark
+outlives the callback) and 429 (a suspended operation records no step) are caught
+there.
+
 **Natives and the runtime poll.** An operation whose work is proportional to a
 size cannot reach a poll instruction while it works, and AD-21 forbids a native
 from pausing, so it calls `grcore_runtime_poll_opaque` every 4,096 bytes of
@@ -2127,7 +2168,8 @@ The fuzz seeds cited below are those of the generator as it was before `spec-run
 a request kind that is posted once and stays pending, so that every poll takes
 the slow path and the handler runs at each of them. Per poll it records the
 verdict and, for each frame of the **abstract frame walk and nothing else**, the
-depth, engine, poll identity, file and line, slot count, each slot's kind and
+depth, engine, poll identity (with the position inside a host callback), file
+and line, slot count, each slot's kind and
 inspected text, and each scope's kind and name and its variables' names and
 inspected text. It compares two traces poll by poll and reports the first
 divergence with its poll index and frame. Heap addresses are never compared:
