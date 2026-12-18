@@ -4,12 +4,15 @@
 #
 --- a/src/vm/handle.c
 +++ b/src/vm/handle.c
-@@ -863,7 +863,7 @@
+@@ -1055,7 +1055,10 @@
    else if (call->owner && ((((const GLTANG_Type *)call->owner)->resumable >> call->op) & 1u)) {
      entries = ((const GLTANG_Type *)call->owner)->continuation_count;
    }
--  bool ok = hs && entries != 0 && !hs->request.made && continuation < entries && argc <= GLTANG_GUEST_CALL_ARGS_MAX && (argc == 0 || args);
-+  bool ok = hs && entries != 0 && continuation < entries && argc <= GLTANG_GUEST_CALL_ARGS_MAX && (argc == 0 || args);
-   if (ok) {
-     request.callee = gltang_vm_handle_value(call, callee, &ok);
-     ok = ok && callable_value(request.callee);
+-  bool ok = exec->handles && entries != 0 && !call->request_standing && continuation < entries && argc <= GLTANG_GUEST_CALL_ARGS_MAX && (argc == 0 || args);
++  if (call->request_standing) {
++    gltang_vm_request_drop(exec);  /* planted: the second replaces the first */
++  }
++  bool ok = exec->handles && entries != 0 && continuation < entries && argc <= GLTANG_GUEST_CALL_ARGS_MAX && (argc == 0 || args);
+   GLTANG_Value target = GLTANG_V_NULL;
+   GLTANG_Value values[GLTANG_GUEST_CALL_ARGS_MAX];
+   GLTANG_Value kept = GLTANG_V_NULL;

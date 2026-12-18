@@ -4,7 +4,7 @@
 #
 --- a/src/vm/execution.c
 +++ b/src/vm/execution.c
-@@ -431,7 +431,11 @@
+@@ -491,7 +491,11 @@
      visitor->slot(visitor->user, &exec->roots[i]);
    }
    for (size_t i = 0; i < exec->temp_count; ++i) {
@@ -15,5 +15,5 @@
 +    GLTANG_Value planted_copy = exec->temps[i];
 +    visitor->slot(visitor->user, &planted_copy);
    }
-   // The innermost pending record (a guest call a host callback asked for), which holds the rest.
-   visitor->slot(visitor->user, &exec->pending_top);
+   // A guest call a host callback asked for, between its record being made and its
+   // callee being started, and between a record being popped and its continuation

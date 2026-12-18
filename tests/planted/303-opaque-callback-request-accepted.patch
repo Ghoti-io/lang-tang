@@ -4,7 +4,7 @@
 #
 --- a/src/vm/handle.c
 +++ b/src/vm/handle.c
-@@ -860,7 +860,7 @@
+@@ -1052,7 +1052,7 @@
    if (call->owner_kind == 2u) {
      entries = ((const GLTANG_LibraryMember *)call->owner)->continuation_count;
    }
@@ -12,4 +12,4 @@
 +  else if (call->owner) {
      entries = ((const GLTANG_Type *)call->owner)->continuation_count;
    }
-   bool ok = hs && entries != 0 && !hs->request.made && continuation < entries && argc <= GLTANG_GUEST_CALL_ARGS_MAX && (argc == 0 || args);
+   bool ok = exec->handles && entries != 0 && !call->request_standing && continuation < entries && argc <= GLTANG_GUEST_CALL_ARGS_MAX && (argc == 0 || args);

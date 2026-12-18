@@ -4,11 +4,12 @@
 #
 --- a/src/vm/pending.c
 +++ b/src/vm/pending.c
-@@ -130,7 +130,6 @@
-   const GLTANG_PendingObject * record = record_of(exec->pending_top);
-   GLTANG_Value previous = record->slots[GLTANG_PENDING_PREVIOUS];
-   exec->pending_top = previous;
--  exec->deliver_frame = previous ? record_of(previous)->callee_frame : 0;
- }
- 
- void gltang_vm_pending_unconsumed(GLTANG_Execution * exec) {
+@@ -183,7 +183,7 @@
+   if (count >= GLTANG_SAVED_FIXED) {
+     resume->state = values[GLTANG_SAVED_STATE];
+     resume->owner = values[GLTANG_SAVED_OWNER];
+-    exec->deliver_frame = (size_t)gltang_v_small_int(values[GLTANG_SAVED_DELIVER]);
++    /* planted: the delivery mark is not put back */
+     resume->operand_count = (uint32_t)(count - GLTANG_SAVED_FIXED);
+     memcpy(resume->operands, &values[GLTANG_SAVED_FIXED], (count - GLTANG_SAVED_FIXED) * sizeof(uint64_t));
+   }

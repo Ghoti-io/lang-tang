@@ -328,12 +328,12 @@ TEST(PollIdentity, ACallbackMadeFromInsideAnotherCountsOnTheOutersIndex) {
   expect_sites("x = t.nest(v);", {{4, 0, 0, 0}, {4, 0, 1, 0}, {4, 0, 2, 0}});
 }
 
-// The index restarts at 0 in the continuation. (Core's continuation number stays 0 until this engine
-// keeps its pending calls in core's records.)
-TEST(PollIdentity, AContinuationCountsFromZeroAtItsRecordsStep) {
-  expect_sites("x = a();", {{4, 0, 0, 0}, {4, 0, 1, 0}, {4, 0, 0, 0}, {4, 0, 1, 0}});
-  expect_sites("x = s + a;", {{4, 0, 0, 0}, {4, 1, 0, 0}, {4, 1, 1, 0}, {4, 1, 0, 0}, {4, 1, 1, 0}});
-  expect_sites("t.each(g);", {{4, 0, 0, 0}, {4, 0, 1, 0}, {4, 0, 0, 0}, {4, 0, 1, 0}});
+// The index restarts at 0 in the continuation, and the continuation number (1 for the table's first
+// entry, 0 for the callback's body) tells a continuation's poll from the body's of the same step and index.
+TEST(PollIdentity, AContinuationCountsFromZeroAtItsRecordsStepUnderItsOwnNumber) {
+  expect_sites("x = a();", {{4, 0, 0, 0}, {4, 0, 1, 0}, {4, 0, 0, 1}, {4, 0, 1, 1}});
+  expect_sites("x = s + a;", {{4, 0, 0, 0}, {4, 1, 0, 0}, {4, 1, 1, 0}, {4, 1, 0, 1}, {4, 1, 1, 1}});
+  expect_sites("t.each(g);", {{4, 0, 0, 0}, {4, 0, 1, 0}, {4, 0, 0, 1}, {4, 0, 1, 1}});
 }
 
 // Every element's `equal` runs inside one instruction, and the elements after it are compared by the
@@ -411,8 +411,9 @@ void snapshot_while_waiting(const std::string & operation, uint32_t step, long t
   ASSERT_NE(gltang_vm_test_pending_depth(src.execution), 0u);
   std::vector<observer::FrameRecord> before;
   ASSERT_TRUE(observer::capture(src.context, &before));
-  ASSERT_EQ(before.size(), 3u);  // g, f and the program
-  const std::vector<Site> waiting = {{0, 0, 0, 0}, {1, step, 0, 0}, {0, 0, 0, 0}};
+  ASSERT_EQ(before.size(), 4u);  // g, the continuation record, f and the program
+  // The record holds the step and the continuation it is for (1: the table's first); f waits inside the step.
+  const std::vector<Site> waiting = {{0, 0, 0, 0}, {1, step, 0, 1}, {1, step, 0, 0}, {0, 0, 0, 0}};
   EXPECT_EQ(positions(before), waiting) << operation;
 
   GLTANG_Snapshot * snapshot = nullptr;
@@ -433,7 +434,7 @@ void snapshot_while_waiting(const std::string & operation, uint32_t step, long t
   ASSERT_EQ(obs.attach(dst.context), GRCORE_OK);
   ASSERT_TRUE(dst.resume()) << dst.describe();
   EXPECT_EQ(dst.integer(), 50);
-  const std::vector<Site> continuation = {{3, step, 0, 0}, {3, step, 1, 0}};
+  const std::vector<Site> continuation = {{3, step, 0, 1}, {3, step, 1, 1}};
   EXPECT_EQ(sites(obs.trace), continuation) << operation;
 }
 

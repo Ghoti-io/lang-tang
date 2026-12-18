@@ -2197,14 +2197,26 @@ TEST(ReentryPause, ACalleeAtTheGuestDepthIsTheRecursionLimitErrorForTheContinuat
   EXPECT_NE(r.out.result.find("Recursion"), std::string::npos) << r.out.result;
   EXPECT_EQ(r.pending_depth, 0u);
   // Every level asked once, and each continuation ran once: the innermost with the error, every other with it too.
-  EXPECT_GT(r.suspended, 10u);
+  // A waiting callback's continuation record is a level of guest depth, as a frame is: under the harness's 512
+  // nested calls (a depth of 513, the program's frame included), a level of this recursion is two of them, the
+  // function's frame and the record, so 256 requests are made and the next one's record is the limit error.
+  EXPECT_EQ(r.suspended, 256u);
   EXPECT_EQ(static_cast<uint64_t>(g_map_conts.load()), r.suspended) << "each request's continuation runs exactly once";
+  // One level less of budget puts the limit on a callee instead of a record: the 256th request is made, its function
+  // is refused, and the continuation is given that error.
+  sc.calls = 511;
+  g_map_conts = 0;
+  r = go(sc, 0);
+  EXPECT_NE(r.out.result.find("Recursion"), std::string::npos) << r.out.result;
+  EXPECT_EQ(r.suspended, 256u);
+  EXPECT_EQ(static_cast<uint64_t>(g_map_conts.load()), r.suspended);
+  EXPECT_EQ(r.pending_depth, 0u);
 }
 
 TEST(ReentryPause, ANestedRequestFollowedByAnOrdinaryCallDeliversOnlyToItsOwnRecord) {
   // inner, mapn's callee, makes a request of its own and then an ordinary call, whose frame is where the inner
   // request's callee ran: its return is an ordinary return, and inner's return is what the outer record waits for.
-  Scenario sc = scenario("use t; function sq(x) { return x * x; } function k() { return 5; }\n"
+  Scenario sc = scenario("use t; function sq(x) { return x * x; } function k() { return 5; } function h(x) { return 5; }\n"
                          "function inner(x) { use t; a = t.mapn(2, sq); return a[1] + k() + x; } r = t.mapn(3, inner); r;\n");
   for (long threshold : {0l, 1l}) {
     Result r = go(sc, threshold);
@@ -2307,7 +2319,7 @@ TEST(ReentryPause, AnImageAtEveryPauseOfNestedChainedRequestsRestoresToTheSameAn
   // Records two deep (a request made inside the callee of another), a chain through a callable instance, and a
   // sort whose comparator is guest code: an image is taken at every pause and finished in a process of its own.
   const char * sources[] = {
-    "use t; function sq(x) { return x * x; } function k() { return 5; }\n"
+    "use t; function sq(x) { return x * x; } function k() { return 5; } function h(x) { return 5; }\n"
     "function inner(x) { use t; a = t.mapn(2, sq); return a[1] + k() + x; } r = t.mapn(3, inner); r;\n",
     "use t; function cmp(a, b) { return a - b; } r = t.sortc([5, 3, 9, 1, 7, 2], cmp); r;\n",
     "use t; ops = t.ops; function f() { k = 0; while (k < 5) { k = k + 1; } return 41; } a = ops(f, 0); b = ops(f, 0);\n"
@@ -2442,21 +2454,21 @@ TEST(ReentryReplay, ACastToBoolOfAnInstanceItsCalleeMarkedAsAnErrorLetsTheRecord
   // `m as bool` asks the type's cast, which asks for f; f marks m as standing for an error, so when the cast runs
   // again the language's own rule answers (false) before the type is asked. The record has nothing to continue: it
   // must go, or its delivery mark takes the return of the next call made from this frame (k's).
-  Scenario sc = scenario("use t; m = 0; function f() { global m; use t; t.seterr(m); return 41; } function k() { return 5; }\n"
-                         "m = t.ops(f, 0); b = m as bool; q = k(); print(b); print(\"|\"); print(q + 1); q;\n");
+  Scenario sc = scenario("use t; m = 0; function f() { global m; use t; t.seterr(m); return 41; } function k() { return 5; } function h(x) { return 5; }\n"
+                         "m = t.ops(f, 0); b = m as bool; q = k(); print(b); print(\"|\"); print(q + 1); z = t.mapn(1, h); print(z[0]); q;\n");
   // Compiled code leaves before a cast of a host-defined value (it would otherwise ask the type from a helper, nested,
   // where nothing is run again to see the mark f made): both tiers answer false.
   Result r;
   for (long threshold : {0l, 1l}) {
     r = go(sc, threshold);
-    EXPECT_EQ(r.out.raw, "false|6") << "threshold " << threshold;
+    EXPECT_EQ(r.out.raw, "false|65") << "threshold " << threshold;
     EXPECT_EQ(r.out.result, "5");
     EXPECT_EQ(r.pending_depth, 0u) << "threshold " << threshold;
-    EXPECT_EQ(r.suspended, 1u) << "threshold " << threshold;
+    EXPECT_EQ(r.suspended, 2u) << "threshold " << threshold;
     EXPECT_EQ(r.nested, 0u) << "threshold " << threshold;
   }
   // The same through an operator: the error operand is the value of `+`, and the record goes all the same.
-  Scenario add = scenario("use t; m = 0; function f() { global m; use t; t.seterr(m); return 41; } function k() { return 5; }\n"
+  Scenario add = scenario("use t; m = 0; function f() { global m; use t; t.seterr(m); return 41; } function k() { return 5; } function h(x) { return 5; }\n"
                           "m = t.ops(f, 0); b = m + 1; q = k(); print(q + 1); q;\n");
   r = go(add, 0);
   EXPECT_EQ(r.out.raw, "6");
@@ -2466,18 +2478,20 @@ TEST(ReentryReplay, ACastToBoolOfAnInstanceItsCalleeMarkedAsAnErrorLetsTheRecord
 TEST(ReentryReplay, AResumableNativeRefusedWhenItIsRunAgainLetsItsRecordGo) {
   // g fails the next allocation the process makes, which is the copy of the resumable native's arguments when the
   // CALL runs again to give it g's value: the native's value is Out of memory, and its record goes with it.
+  // The same native is called next with nothing between that could end a delivery left open, and is taken for no
+  // continuation: its own callee's value is its answer.
   if (!alloc_sweep::available()) {
     GTEST_SKIP() << "no allocation can be failed on this platform";
   }
-  Scenario sc = scenario("use t; function g(x) { use t; t.failnext(1); return 7; } function k() { return 5; }\n"
-                         "r = t.mapn(1, g); q = k(); print(q + 1); print(\"|\"); r;\n");
+  Scenario sc = scenario("use t; function g(x) { use t; t.failnext(1); return 7; } function k() { return 5; } function h(x) { return 5; }\n"
+                         "mapn = t.mapn; r = mapn(1, g); z = mapn(1, h); q = k(); print(q + 1); print(\"|\"); print(z[0]); r;\n");
   sc.torture = 0;
   sc.moving = 0;
   Result r = go(sc, 0);
   const bool fired = alloc_sweep::fired();
   alloc_sweep::disarm();
   EXPECT_TRUE(fired);
-  EXPECT_EQ(r.out.raw, "6|");
+  EXPECT_EQ(r.out.raw, "6|5");
   EXPECT_NE(r.out.result.find("Out of memory"), std::string::npos) << r.out.result;
   EXPECT_EQ(r.pending_depth, 0u);
   EXPECT_EQ(r.out.native_depth, 0u);

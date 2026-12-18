@@ -248,7 +248,7 @@ enum {
  * @brief The status a value operation's thunk answers when a host callback inside it asked for a guest
  *   call (spec-tang-host-extensibility story 10): runtime-jit's leave before the call (the thunks that
  *   may answer it are registered with `GRJIT_NATIVE_MAY_LEAVE_BEFORE`), with the engine's own low bits.
- *   The pending record is pushed, as the interpreter's operation pushes it, and the operands are where
+ *   The continuation record is pushed, as the interpreter's operation pushes it, and the operands are where
  *   the state before the call names them, so the interpreter starts the request and then runs the
  *   operation again, which finds the record and continues from its step. Not an exit: it is counted in
  *   `GLTANG_JitStats::request_leaves`, and never toward a discard limit.

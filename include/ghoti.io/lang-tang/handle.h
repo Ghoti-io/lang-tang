@@ -250,6 +250,10 @@ GLTANG_API GLTANG_Result gltang_call_poll(GLTANG_NativeCall * call, uint64_t wor
  * error value is its result. A limit that unwinds the run ends it without a
  * continuation.
  *
+ * While the call is waited for, it counts one level of guest depth, as a frame
+ * does, besides the callee's own. Where the budget refuses that level, the
+ * operation's value is the recursion-limit error and no continuation runs.
+ *
  * @may_gc
  * @param call The call.
  * @param callee A handle of this call.

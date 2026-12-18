@@ -4,12 +4,12 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -779,7 +779,7 @@
+@@ -737,7 +737,7 @@
      // Host code from here to its return: it cannot destroy or reconfigure the
      // execution (the setters refuse), as in a native.
      const bool outer_in_host = exec->in_host;
 -    exec->in_host = true;
 +    (void)outer_in_host; /* planted: not host code */
-     const bool own = gltang_vm_callback_enter(exec, step);
+     // A continuation is already inside its position: core's resume put the frame there (pending.c).
+     const bool own = continuing ? gltang_vm_callback_resumed(exec, step) : gltang_vm_callback_enter(exec, step);
      status = continuing ? run_continuation(&call, oc, stage->index, h_state, h_result) : run_callback(&call, oc, h);
-     gltang_vm_callback_leave(exec, own);

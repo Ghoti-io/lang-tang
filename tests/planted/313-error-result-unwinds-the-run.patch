@@ -4,12 +4,12 @@
 #
 --- a/src/vm/interp.c
 +++ b/src/vm/interp.c
-@@ -224,7 +224,7 @@
-       else {
+@@ -228,7 +228,7 @@
          value = gltang_vm_make_error(exec, GLTANG_ERROR_INVALID_FUNCTION_CALL);
        }
+       exec->callee_count = exec->request_made ? exec->callee_count : 0;
 -      if (value == GLTANG_V_UNWIND) {
 +      if (value == GLTANG_V_UNWIND || gltang_vm_is_error(value)) {
          if (exec->request_made) {
-           continue;  // the call asked for another: its record is the innermost, and chains to this one
+           continue;  // the call asked for another: its record is on top, and chains to this one
          }

@@ -98,7 +98,9 @@ static void stand_at_the_op(GLTANG_Execution * exec) {
   // JIT's, which a JIT=no build and an execution with the JIT off do not have.
   GRCORE_Stack * stack = grcore_context_stack(exec->context);
   GRCORE_FrameRef top = grcore_stack_top(stack);
-  if (top.offset) {
+  // A continuation record on top (a callee with no guest frame is running, pending.c) keeps the
+  // position it took when it was made.
+  if (top.offset && !gltang_vm_frame_is_record(stack, top)) {
     write_identity(exec, stack, top);
   }
 }
@@ -115,7 +117,8 @@ static bool mark_callback(GLTANG_Execution * exec, uint32_t step) {
   }
   GRCORE_Stack * stack = grcore_context_stack(exec->context);
   GRCORE_FrameRef top = grcore_stack_top(stack);
-  if (!top.offset) {
+  // As in stand_at_the_op: a record's position is fixed, so a chained callback marks nothing.
+  if (!top.offset || gltang_vm_frame_is_record(stack, top)) {
     return false;
   }
   exec->standing = false;
@@ -490,8 +493,20 @@ static void enumerate_roots(GRCORE_Context * context, void * value, const GRCORE
   for (size_t i = 0; i < exec->temp_count; ++i) {
     visitor->slot(visitor->user, &exec->temps[i]);
   }
-  // The innermost pending record (a guest call a host callback asked for), which holds the rest.
-  visitor->slot(visitor->user, &exec->pending_top);
+  // A guest call a host callback asked for, between its record being made and its
+  // callee being started, and between a record being popped and its continuation
+  // being called (pending.c). The records themselves are frames: core's roots.
+  for (uint32_t i = 0; i < exec->callee_count; ++i) {
+    visitor->slot(visitor->user, &exec->callee[i]);
+  }
+  if (exec->resume_active) {
+    visitor->slot(visitor->user, &exec->resume.owner);
+    visitor->slot(visitor->user, &exec->resume.state);
+    visitor->slot(visitor->user, &exec->resume.result);
+    for (uint32_t i = 0; i < exec->resume.operand_count; ++i) {
+      visitor->slot(visitor->user, &exec->resume.operands[i]);
+    }
+  }
 #ifdef GLTANG_WITH_JIT
   // The float boxes made ahead of time for the rebuild's conversions.
   gltang_jit_enumerate_roots(exec, visitor);

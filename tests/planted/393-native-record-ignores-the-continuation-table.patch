@@ -1,15 +1,15 @@
-# 393 native record ignores the continuation table
-# defect: a pending record of a native restores against a native with another continuation table
+# 393 a resumable native's image ignores its continuation table
+# defect: a native with a continuation table restores against a native with another one
 # caught by: testCustom_reentry (the native-not-resumable-or-another-table test, the other-table arm)
 #
---- a/src/vm/pending.c
-+++ b/src/vm/pending.c
-@@ -113,7 +113,7 @@
-     r = grheap_image_reader_read(reader, &table, sizeof table);
+--- a/src/vm/snapshot.c
++++ b/src/vm/snapshot.c
+@@ -419,7 +419,7 @@
    }
-   if (r == GRHEAP_OK && (!(member->native_flags & GLTANG_NATIVE_FLAG_RESUMABLE) || record->op != GLTANG_TYPE_OP_COUNT ||
--                         gltang_continuations_hash(0, member->continuations, member->continuation_count) != table ||
-+                         (gltang_continuations_hash(0, member->continuations, member->continuation_count) != table && false) ||
-                          record->continuation >= member->continuation_count)) {
-     r = GRHEAP_ERR_INVALID;
+   // A native that was resumable is refused by a destination where it is not, or has another table.
+   if (res == GRHEAP_OK && table != 0
+-      && (!(member->native_flags & GLTANG_NATIVE_FLAG_RESUMABLE) || member->continuations_hash != table)) {
++      && (!(member->native_flags & GLTANG_NATIVE_FLAG_RESUMABLE) || (member->continuations_hash != table && false))) {
+     res = GRHEAP_ERR_INVALID;
    }
+   if (res == GRHEAP_OK) {

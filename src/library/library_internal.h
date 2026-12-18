@@ -82,6 +82,7 @@ typedef struct GLTANG_LibraryMember {
   uint32_t native_flags;         ///< GLTANG_NATIVE_FLAG_*.
   GLTANG_Continuation * continuations;   ///< RESUMABLE: the table (one block, entries then names), owned by the library, or by the execution for a native made at run time.
   size_t continuation_count;
+  uint64_t continuations_hash;           ///< RESUMABLE: gltang_continuations_hash of the table, made with it; an image of the native carries it.
   GLTANG_FactoryFn factory;
   GLTANG_ValueFactoryFn value_factory;   ///< VALUE_FACTORY.
   GLTANG_ValueDescription * description; ///< VALUE: retained, sealed.

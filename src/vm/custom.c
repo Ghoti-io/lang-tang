@@ -36,7 +36,7 @@
  *
  * **A request for guest code is a status too.** A resumable operation (type.h) may answer
  * GLTANG_OP_PENDING after gltang_call_guest. The bracket then closes like any other, and what the
- * callback asked for is made into a pending record (pending.c) and handed to the interpreter by
+ * callback asked for leaves a continuation record (pending.c) and is handed to the interpreter by
  * returning GLTANG_V_UNWIND with `exec->request_made` set. When the callee has returned, the
  * instruction runs again: every callback of the operation whose step is before the record's is
  * skipped (it declined), and the record's step calls its continuation in a new bracket. The
@@ -348,7 +348,7 @@ GRHEAP_Result gltang_vm_image_get_type(GLTANG_Execution * exec, GRHEAP_ImageRead
     return GRHEAP_ERR_INVALID;
   }
   // The same type: its name and version find it among the destination's attached registries, and it declares the
-  // same table (operations, continuations, collector members, hooks). A pending record's operand is an instance of
+  // same table (operations, continuations, collector members, hooks). A continuation record's operand is an instance of
   // its type in the same image, which the resolver below refuses on the same terms, so no test can see this check
   // alone fail; it is kept so that the record never trusts the order the image restores objects in.
   const GLTANG_Type * type = attached_type(exec, name, facts.version);
@@ -523,14 +523,10 @@ static GLTANG_OpStatus run_callback(GLTANG_NativeCall * call, const OpCall * oc,
  * (the callee, its arguments, the continuation and the state it names).
  */
 typedef struct Stage {
-  bool pop;                     ///< In: the values came from the innermost pending record, which is let go once they are held.
   uint32_t index;
   GLTANG_Value state;
   GLTANG_Value result;
-  bool nested;                  ///< Out: run `callee` as a nested activation, then enter again with the continuation `index`.
-  GLTANG_Value callee;
-  size_t argc;
-  GLTANG_Value args[GLTANG_GUEST_CALL_ARGS_MAX];
+  bool nested;                  ///< Out: core's request stands; run its callee as a nested activation, then enter again with its continuation.
 } Stage;
 
 /** The continuation of the type's table, called as the callback is. */
@@ -545,7 +541,7 @@ static GLTANG_OpStatus run_continuation(GLTANG_NativeCall * call, const OpCall *
  *
  * A callback that asked for a guest call and returned GLTANG_OP_PENDING ends here all the same:
  * its scope is closed, and what it asked for is taken out of the handles (bracket_request). At an
- * instruction site (`suspend_mode`) the request becomes a pending record, the record of this
+ * instruction site (`suspend_mode`) the request is taken (core pushes the continuation record), the
  * bracket is left, and GLTANG_V_UNWIND is returned with `request_made` set: the interpreter starts
  * the callee from its own loop, with nothing of this call on the C stack. At any other site
  * `stage->nested` is set and the caller runs the call. A callback that asks for nothing pays for
@@ -555,98 +551,63 @@ static GLTANG_OpStatus run_continuation(GLTANG_NativeCall * call, const OpCall *
 static GLTANG_Value invoke_nested(GLTANG_Execution * exec, const OpCall * oc, const GLTANG_Value * args, bool * declined, uint32_t step, Stage * stage);
 
 /**
- * The cold half of a bracket: the callback returned with a request recorded (`hs->request.made`). A request
+ * The cold half of a bracket: the callback returned with a request recorded (`call->requested`). A request
  * is accepted only from a callback that returned GLTANG_OP_PENDING and whose handles were all good; any other
  * status after a request is `Host function failed` (the call's error is set and `*status` becomes ERROR).
- * When it is accepted the callback is closed (its scope), the request is held in the temporaries and made
- * into a pending record (or, at a site that cannot suspend, handed to the caller in `stage`), `*result` is
- * the operation's value, and true is returned: nothing is left to settle. Otherwise false.
+ * When it is accepted the callback is closed (its scope) and true is returned: nothing is left to settle. At
+ * an instruction site `*suspend` is set, and the bracket takes the request once it has left its activation
+ * record (gltang_vm_request_suspend: a continuation record cannot be pushed under one). At a site that cannot
+ * suspend the request is left to invoke_nested, here or in the loop that called this bracket (`stage`).
  */
-static bool __attribute__((noinline)) bracket_request(GLTANG_Execution * exec, const OpCall * oc, GLTANG_NativeCall * call, GLTANG_OpStatus * status, const GLTANG_Value * held, const GLTANG_Value * args,
-    uint32_t step, bool * declined, Stage * stage, GLTANG_Value * result) {
-  GLTANG_HandleState * const hs = exec->handles;
+static bool __attribute__((noinline)) bracket_request(GLTANG_Execution * exec, const OpCall * oc, GLTANG_NativeCall * call, GLTANG_OpStatus * status, const GLTANG_Value * args,
+    uint32_t step, bool * declined, Stage * stage, bool * suspend, GLTANG_Value * result) {
   if (call->guest_refused) {
     // A request was refused (gltang_call_guest set the error): the call failed, whatever status it returned (a
     // decline or a DONE included), and a request it made before that does not stand either.
-    hs->request.made = false;
+    if (call->request_standing) {
+      gltang_vm_request_drop(exec);
+    }
     gltang_call_return_error(call, GLTANG_ERROR_HOST_FAILED);
     *status = GLTANG_OP_ERROR;
     return false;
   }
-  if (*status != GLTANG_OP_PENDING) {
-    hs->request.made = false;
-    gltang_call_return_error(call, GLTANG_ERROR_HOST_FAILED);
-    *status = GLTANG_OP_ERROR;
+  if (*status != GLTANG_OP_PENDING || call->scope_unwind || call->scope_oom || call->set == GLTANG_CALL_ERROR) {
+    if (call->request_standing) {
+      gltang_vm_request_drop(exec);
+    }
+    if (*status != GLTANG_OP_PENDING) {
+      gltang_call_return_error(call, GLTANG_ERROR_HOST_FAILED);
+      *status = GLTANG_OP_ERROR;
+    }
     return false;
   }
-  if (call->scope_unwind || call->scope_oom || call->set == GLTANG_CALL_ERROR) {
-    hs->request.made = false;
-    return false;
-  }
-  // Close the callback, keeping what it asked for in the temporaries (the collector updates them) until the
-  // pending record, or the nested call, has it.
-  GLTANG_GuestRequest * request = &hs->request;
-  const uint32_t request_argc = request->argc;
-  const uint32_t request_index = request->continuation;
-  GLTANG_Value values[2u + GLTANG_GUEST_CALL_ARGS_MAX];
-  values[0] = request->state;
-  values[1] = request->callee;
-  for (uint32_t i = 0; i < request_argc; ++i) {
-    values[2u + i] = request->args[i];
-  }
-  request->made = false;
+  const bool standing = call->request_standing;
   gltang_vm_call_abandon(call);
   *declined = false;
-  const size_t request_base = gltang_vm_temp_mark(exec);
-  bool held_request = true;
-  for (uint32_t i = 0; i < 2u + request_argc && held_request; ++i) {
-    held_request = gltang_vm_temp_push(exec, values[i]);
+  GRCORE_CallTarget target = {0};
+  const bool suspends = exec->suspend_mode != 0;
+  // A site inside a C loop has no instruction to run again: the call is made nested (AD-23), of a Tang function
+  // only and only while the program runs. A host rendering the result of a finished or paused run has no frames
+  // to nest one on.
+  if (!standing || grcore_call_request_peek(grcore_context_stack(exec->context), &target) != GRCORE_OK
+      || (!suspends && (exec->state != GLTANG_EXECUTION_RUNNING || !gltang_v_is_function(target.callee)))) {
+    gltang_vm_request_drop(exec);
+    if (!suspends) {
+      ++exec->handles->nested_requests;
+    }
+    *result = MAKE_ERROR(GLTANG_ERROR_HOST_FAILED);
+    return true;
   }
-  if (!held_request) {
-    *result = exec->roots[GLTANG_ROOT_OOM];
-    if (oc->extra && oc->extra->errored) {
-      *oc->extra->errored = true;
-    }
+  if (suspends) {
+    *suspend = true;
   }
-  else if (exec->suspend_mode != 0) {
-    GLTANG_PendingSpec spec = {
-      .type = oc->type, .member = NULL, .op = oc->op, .step = step, .continuation = request_index,
-      .chained = exec->suspend_mode == 2u, .temp_base = request_base, .in_temps = true, .argc = request_argc,
-      .operands = exec->suspend_mode == 2u ? held : NULL, .operand_count = exec->suspend_mode == 2u ? oc->argc : 0u,
-    };
-    *result = gltang_vm_pending_push(exec, &spec);
-    if (*result == GLTANG_V_UNWIND || *result == exec->roots[GLTANG_ROOT_OOM]) {
-      if (oc->extra && oc->extra->errored) {
-        *oc->extra->errored = true;
-      }
-    }
-    else {
-      // The record is the innermost; the callee is started from the interpreter's own loop.
-      // Until its value is delivered the frame waits inside this step.
-      (void)gltang_vm_callback_wait(exec, step);
-      ++hs->suspensions;
-      exec->request_made = true;
-      *result = GLTANG_V_UNWIND;
-    }
+  else if (stage) {
+    stage->nested = true;
   }
   else {
-    // A site inside a C loop has no instruction to run again: the call is made nested (AD-23). A first entry
-    // makes it here, and the continuation's brackets hand a further request back to the loop (`stage`).
     Stage local;
-    Stage * nested = stage ? stage : &local;
-    nested->nested = true;
-    nested->state = gltang_vm_temp_at(exec, request_base);
-    nested->callee = gltang_vm_temp_at(exec, request_base + 1u);
-    nested->argc = request_argc;
-    for (uint32_t i = 0; i < request_argc; ++i) {
-      nested->args[i] = gltang_vm_temp_at(exec, request_base + 2u + i);
-    }
-    nested->index = request_index;
-    if (!stage) {
-      *result = invoke_nested(exec, oc, args, declined, step, &local);
-    }
+    *result = invoke_nested(exec, oc, args, declined, step, &local);
   }
-  gltang_vm_temp_release(exec, request_base);
   return true;
 }
 
@@ -671,10 +632,8 @@ static inline __attribute__((always_inline)) GLTANG_Value bracket_impl(GLTANG_Ex
       if (oc->extra && oc->extra->errored) {
         *oc->extra->errored = true;
       }
-      if (continuing && stage->pop) {
-        // A first entry (bracket_entry) has no stage: only a continuation took a record.
-        gltang_vm_pending_pop(exec);
-        exec->resume_active = false;
+      if (continuing) {
+        gltang_vm_callback_unmark(exec);
       }
       return exec->roots[GLTANG_ROOT_OOM];
     }
@@ -695,16 +654,13 @@ static inline __attribute__((always_inline)) GLTANG_Value bracket_impl(GLTANG_Ex
       break;
   }
   // A continuation's state and result wait in the temporaries (which the collector updates) from here until the
-  // handles are made; the record they came from has done its work.
+  // handles are made (no GC point lies between the record's pop and here).
   size_t hold = 0;
   if (continuing) {
     hold = gltang_vm_temp_mark(exec);
     const bool held_both = gltang_vm_temp_push(exec, stage->state) && gltang_vm_temp_push(exec, stage->result);
-    if (stage->pop) {
-      gltang_vm_pending_pop(exec);
-      exec->resume_active = false;
-    }
     if (!held_both) {
+      gltang_vm_callback_unmark(exec);
       gltang_vm_temp_release(exec, hold);
       if (held != held_small) {
         gcu_free(held);
@@ -733,6 +689,7 @@ static inline __attribute__((always_inline)) GLTANG_Value bracket_impl(GLTANG_Ex
   GRCORE_Result entered = grcore_activation_enter(stack, GRCORE_ACTIVATION_NATIVE, exec->engine, false, &segment, &record);
   if (entered != GRCORE_OK) {
     if (continuing) {
+      gltang_vm_callback_unmark(exec);
       gltang_vm_temp_release(exec, hold);
     }
     if (held != held_small) {
@@ -763,6 +720,7 @@ static inline __attribute__((always_inline)) GLTANG_Value bracket_impl(GLTANG_Ex
   // of a built-in kind has no type, and never may.
   call.owner = oc->type;
   call.op = (uint8_t)oc->op;
+  call.self = held[0];
   bool made = true;
   for (size_t i = 0; i < oc->argc && made; ++i) {
     made = gltang_call_arg(&call, i, &h[i]) == GLTANG_OK;
@@ -780,15 +738,20 @@ static inline __attribute__((always_inline)) GLTANG_Value bracket_impl(GLTANG_Ex
     // execution (the setters refuse), as in a native.
     const bool outer_in_host = exec->in_host;
     exec->in_host = true;
-    const bool own = gltang_vm_callback_enter(exec, step);
+    // A continuation is already inside its position: core's resume put the frame there (pending.c).
+    const bool own = continuing ? gltang_vm_callback_resumed(exec, step) : gltang_vm_callback_enter(exec, step);
     status = continuing ? run_continuation(&call, oc, stage->index, h_state, h_result) : run_callback(&call, oc, h);
     gltang_vm_callback_leave(exec, own);
     exec->in_host = outer_in_host;
   }
+  else if (continuing) {
+    gltang_vm_callback_unmark(exec);
+  }
   GLTANG_Value result = GLTANG_V_NULL;
   bool settle = true;
+  bool suspend = false;
   // A callback that asked for a guest call (gltang_call_guest): the cold half takes it from here.
-  if (__builtin_expect(call.requested, 0) && bracket_request(exec, oc, &call, &status, held, args, step, declined, stage, &result)) {
+  if (__builtin_expect(call.requested, 0) && bracket_request(exec, oc, &call, &status, args, step, declined, stage, &suspend, &result)) {
     settle = false;
   }
   else if (status != GLTANG_OP_OK && !call.scope_unwind && !call.scope_oom) {
@@ -834,6 +797,15 @@ static inline __attribute__((always_inline)) GLTANG_Value bracket_impl(GLTANG_Ex
     }
   }
   (void)grcore_activation_leave(stack, record);
+  if (__builtin_expect(suspend, 0)) {
+    // The record is the innermost; the callee is started from the interpreter's own loop.
+    if (gltang_vm_request_suspend(exec, step, &result)) {
+      result = GLTANG_V_UNWIND;
+    }
+    else if (oc->extra && oc->extra->errored) {
+      *oc->extra->errored = true;
+    }
+  }
 #ifdef GLTANG_WITH_JIT
   if (lent) {
     gltang_jit_return_depth(exec, lent);
@@ -867,44 +839,23 @@ static GLTANG_Value __attribute__((noinline)) bracket_continue(GLTANG_Execution 
  * bracket's result, which the request left unused; a continuation that asks again is made the same way.
  */
 static GLTANG_Value __attribute__((noinline)) invoke_nested(GLTANG_Execution * exec, const OpCall * oc, const GLTANG_Value * args, bool * declined, uint32_t step, Stage * stage) {
-  size_t mark = SIZE_MAX;
   for (;;) {
     ++exec->handles->nested_requests;
-    if (exec->state != GLTANG_EXECUTION_RUNNING || !gltang_v_is_function(stage->callee)) {
-      // Only a Tang function, and only while the program runs: a host rendering the result of a finished or
-      // paused run has no frames to nest one on.
-      if (mark != SIZE_MAX) {
-        gltang_vm_temp_release(exec, mark);
+    GLTANG_Value answer;
+    if (!gltang_vm_request_call_nested(exec, step, &answer)) {
+      // No record, so no continuation: the failure is the operation's value.
+      if (oc->extra && oc->extra->errored) {
+        *oc->extra->errored = true;
       }
-      return MAKE_ERROR(GLTANG_ERROR_HOST_FAILED);
+      return answer;
     }
-    if (mark == SIZE_MAX) {
-      mark = gltang_vm_temp_mark(exec);
-    }
-    else {
-      gltang_vm_temp_release(exec, mark);
-    }
-    if (!gltang_vm_temp_push(exec, stage->state)) {
-      gltang_vm_temp_release(exec, mark);
-      return exec->roots[GLTANG_ROOT_OOM];
-    }
-    const bool waiting = gltang_vm_callback_wait(exec, step);
-    GLTANG_Value answer = gltang_vm_call_guest(exec, stage->callee, stage->argc, stage->args);
-    if (waiting) {
-      gltang_vm_callback_unmark(exec);
-    }
-    if (answer == GLTANG_V_UNWIND || !gltang_vm_temp_push(exec, answer)) {
-      GLTANG_Value failed = answer == GLTANG_V_UNWIND ? GLTANG_V_UNWIND : exec->roots[GLTANG_ROOT_OOM];
-      gltang_vm_temp_release(exec, mark);
-      return failed;
-    }
-    stage->pop = false;
     stage->nested = false;
-    stage->state = gltang_vm_temp_at(exec, mark);
-    stage->result = gltang_vm_temp_at(exec, mark + 1u);
+    stage->index = exec->resume.continuation;
+    stage->state = exec->resume.state;
+    stage->result = exec->resume.result;
+    exec->resume_active = false;
     GLTANG_Value r = bracket_continue(exec, oc, args, declined, step, stage);
     if (!stage->nested) {
-      gltang_vm_temp_release(exec, mark);
       return r;
     }
     // The continuation asked again: the loop makes that call too.
@@ -912,30 +863,30 @@ static GLTANG_Value __attribute__((noinline)) invoke_nested(GLTANG_Execution * e
 }
 
 /**
- * The cold half of `invoke` when an instruction is run again to continue from a pending record: the steps before
+ * The cold half of `invoke` when an instruction is run again to continue from a continuation record: the steps before
  * the record's were declines and are not called again, the record's step calls its continuation, and a later step
  * (or a record that is not this operation's) is not reached by a correct replay. Returns true when `*early` is
  * the operation's answer (or, with `*declined`, a decline), false when the bracket is to run with `stage` set up.
  */
 static bool __attribute__((noinline)) invoke_resume(GLTANG_Execution * exec, const OpCall * oc, uint32_t step, Stage * stage, bool * declined, GLTANG_Value * early) {
-  const GLTANG_PendingObject * record = gltang_object(exec->pending_top);
-  if (step < record->step) {
+  const GLTANG_Resumption * resume = &exec->resume;
+  if (step < resume->step) {
     // An earlier step of the operation: it declined, or the operation would not be here.
     *declined = true;
     *early = GLTANG_V_NULL;
     return true;
   }
-  if (step > record->step || record->type != oc->type || record->op != (uint8_t)oc->op) {
+  if (step > resume->step || resume->op != (uint8_t)oc->op || !gltang_v_is_custom(resume->owner)
+      || gltang_custom_type(gltang_vm_custom(resume->owner)) != oc->type || resume->continuation >= oc->type->continuation_count) {
     // Not reached by a correct replay. The operation's value is the failure; nothing runs.
-    gltang_vm_pending_pop(exec);
-    exec->resume_active = false;
+    gltang_vm_continuation_unconsumed(exec);
     *early = MAKE_ERROR(GLTANG_ERROR_HOST_FAILED);
     return true;
   }
-  stage->pop = true;
-  stage->index = record->continuation;
-  stage->state = record->slots[GLTANG_PENDING_STATE];
-  stage->result = record->slots[GLTANG_PENDING_RESULT];
+  stage->index = resume->continuation;
+  stage->state = resume->state;
+  stage->result = resume->result;
+  exec->resume_active = false;
   return false;
 }
 
@@ -945,7 +896,7 @@ static bool __attribute__((noinline)) invoke_resume(GLTANG_Execution * exec, con
  * value is null and nothing was made. A GC point.
  *
  * `step` is the callback's place in the instruction's dispatch (the table in design.md): when an
- * instruction runs again to continue from a pending record, the steps before the record's were
+ * instruction runs again to continue from a continuation record, the steps before the record's were
  * declines and are not called again, and the record's step calls its continuation. A callback that
  * asked for a guest call at an instruction site answers GLTANG_V_UNWIND with `exec->request_made`
  * set (every caller already hands an unwind up unchanged).
@@ -1074,10 +1025,9 @@ GLTANG_Value gltang_vm_custom_binary_resolved(GLTANG_Execution * exec, uint8_t t
     // most one side is). Equality keeps its rule: it is asked of any pair.
     if (gltang_vm_stands_for_error(a) || gltang_vm_stands_for_error(b)) {
       if (exec->resume_active) {
-        // Run again to continue from a pending record, and the guest call marked an operand as an error
-        // in between: the rule answers before any callback, so the record has nothing to continue.
-        gltang_vm_pending_pop(exec);
-        exec->resume_active = false;
+        // Run again to continue from a record, and the guest call marked an operand as an error
+        // in between: the rule answers before any callback, so there is nothing to continue.
+        gltang_vm_continuation_unconsumed(exec);
       }
       return gltang_vm_stands_for_error(a) ? a : b;
     }
@@ -1092,8 +1042,8 @@ GLTANG_Value gltang_vm_custom_binary_resolved(GLTANG_Execution * exec, uint8_t t
   bool declined;
   GLTANG_Value r = reflect(exec, mark, op, is_assignment, 0, &declined);
   if (r == GLTANG_V_UNWIND) {
-    // Failed, or the left or right operand's callback asked for a guest call (a pending record
-    // holds the rest): either way the operation goes no further here.
+    // Failed, or the left or right operand's callback asked for a guest call (the continuation
+    // record holds the rest): either way the operation goes no further here.
     gltang_vm_temp_release(exec, mark);
     return r;
   }
@@ -1350,7 +1300,7 @@ GLTANG_Value gltang_vm_custom_text(GLTANG_Execution * exec, GLTANG_Value v, bool
 /**
  * The bracket of one callback that is never continued and never suspends: a value type's `copy`, made inside the
  * language's container copy (a C loop with no instruction to run again). It is entered directly, not through
- * `invoke`, because the copy can happen inside an instruction that is running again to continue a pending record
+ * `invoke`, because the copy can happen inside an instruction that is running again to continue a continuation record
  * (its operand is stored before the record's step is reached), and the record is not this callback's.
  */
 static GLTANG_Value __attribute__((noinline)) bracket_once(GLTANG_Execution * exec, const OpCall * oc, const GLTANG_Value * args, bool * declined) {

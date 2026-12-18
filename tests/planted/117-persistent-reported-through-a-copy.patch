@@ -4,7 +4,7 @@
 #
 --- a/src/vm/handle.c
 +++ b/src/vm/handle.c
-@@ -1014,7 +1014,8 @@
+@@ -1315,7 +1315,8 @@
      return;
    }
    for (size_t i = 0; i < hs->persistent_used; ++i) {
@@ -12,5 +12,5 @@
 +    GLTANG_Value shown = hs->persistent[i]; /* planted: a copy is reported */
 +    visitor->slot(visitor->user, &shown);
    }
-   if (hs->request.made) {
-     // A request, from gltang_call_guest to the callback's return. A callback should do nothing in between, but one
+ }
+ 

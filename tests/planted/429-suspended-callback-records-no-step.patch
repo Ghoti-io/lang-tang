@@ -2,14 +2,14 @@
 # defect: an operation's callback that asked for a guest call leaves its frame unmarked, so a walk or a snapshot taken in the callee does not say where the value goes
 # caught by: the suspended-callback snapshot test (testPoll_identity)
 #
---- a/src/vm/custom.c
-+++ b/src/vm/custom.c
-@@ -623,7 +623,7 @@
-     else {
-       // The record is the innermost; the callee is started from the interpreter's own loop.
-       // Until its value is delivered the frame waits inside this step.
--      (void)gltang_vm_callback_wait(exec, step);
-+      (void)step; /* planted: the waiting frame says nothing */
-       ++hs->suspensions;
-       exec->request_made = true;
-       *result = GLTANG_V_UNWIND;
+--- a/src/vm/pending.c
++++ b/src/vm/pending.c
+@@ -117,7 +117,7 @@
+ 
+ bool gltang_vm_request_suspend(GLTANG_Execution * exec, uint32_t step, GLTANG_Value * failed) {
+   // The frame waits inside this step until the value is delivered (and the record takes its identity).
+-  const bool waiting = gltang_vm_callback_wait(exec, step);
++  const bool waiting = false; /* planted: the waiting frame says nothing */
+   size_t argc = 0;
+   // Straight into the roots the interpreter starts the callee from: nothing to copy, and no GC point after.
+   if (!gltang_vm_request_take(exec, step, exec->callee, &argc, failed)) {

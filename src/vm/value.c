@@ -171,8 +171,6 @@ GLTANG_ValueKind gltang_vm_kind(GLTANG_Value v) {
     [GLTANG_OBJ_TEMPLATE] = GLTANG_KIND_FUNCTION,
     [GLTANG_OBJ_RNG] = GLTANG_KIND_RNG,
     [GLTANG_OBJ_CUSTOM] = GLTANG_KIND_CUSTOM,
-    // Never a language value; null if one is ever asked about.
-    [GLTANG_OBJ_PENDING] = GLTANG_KIND_NULL,
   };
   uint32_t k = gltang_object_kind(v);
   return k < sizeof kinds ? (GLTANG_ValueKind)kinds[k] : GLTANG_KIND_NULL;

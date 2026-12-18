@@ -75,6 +75,8 @@
 #include <ghoti.io/runtime-core/b/budget.h>
 #include <ghoti.io/runtime-core/b/context.h>
 #include <ghoti.io/runtime-core/b/poll.h>
+#include <ghoti.io/runtime-core/a/call_request.h>
+#include <ghoti.io/runtime-core/a/continuation.h>
 #include <ghoti.io/runtime-core/b/request.h>
 #include <ghoti.io/runtime-core/b/roots.h>
 #include <ghoti.io/runtime-core/b/run.h>
@@ -178,8 +180,7 @@ typedef enum {
   GLTANG_OBJ_NATIVE,        ///< A native function, perhaps bound to a value.
   GLTANG_OBJ_TEMPLATE,      ///< A template: a pointer to its library member.
   GLTANG_OBJ_RNG,           ///< A random number generator, its state inline.
-  GLTANG_OBJ_CUSTOM,        ///< An instance of a host-defined type (custom.c).
-  GLTANG_OBJ_PENDING        ///< A guest call a host callback asked for (pending.c): never a language value.
+  GLTANG_OBJ_CUSTOM         ///< An instance of a host-defined type (custom.c).
 } GLTANG_ObjectKind;
 
 typedef struct GLTANG_IntegerObject {
@@ -298,41 +299,40 @@ typedef struct GLTANG_RngObject {
  */
 typedef GRHEAP_HostInstance GLTANG_CustomObject;
 
-/**
- * @brief A suspended host callback: what the engine keeps while the guest call it
- *   asked for (::gltang_call_guest) runs (pending.c). A heap object, never a
- *   language value, whose slots are all strong and traced; the records of an
- *   execution form a chain, innermost first, held by the execution.
- *
- * The callback itself is not suspended (it has returned): this holds what the
- * continuation is called with, the dispatch step it continues, and where the
- * callee's value goes.
+/*
+ * A suspended host callback (AD-23) leaves runtime-core's continuation record
+ * on the guest stack (a/continuation.h); pending.c is this engine's use of it.
+ * The record's callback id is the GLTANG_TypeOp that asked
+ * (GLTANG_TYPE_OP_COUNT for a native), with GLTANG_CALLBACK_CHAINED when its
+ * value is the result of the call the record below it waits for (a native or a
+ * callable instance in the middle of a chain) and not an instruction's.
  */
-typedef struct GLTANG_PendingObject {
-  uint32_t kind;
-  uint16_t slot_count;
-  uint8_t flags;                ///< GLTANG_PENDING_FLAG_*.
-  uint8_t op;                   ///< The GLTANG_TypeOp that asked; GLTANG_TYPE_OP_COUNT for a native.
-  uint16_t step;                ///< The dispatch step of the callback that asked (custom.c).
-  uint16_t request_argc;        ///< Arguments of the requested call, in the slots after the callee.
-  uint32_t continuation;        ///< Index into the owner's continuation table.
-  uint32_t operand_count;       ///< CHAINED only: the callee and arguments of the call this one continues, replayed on delivery.
-  uint32_t depth;               ///< 1 for the oldest record; the record under this one has depth - 1.
-  size_t callee_frame;          ///< The offset of the frame the callee runs in; 0 while it has none (a native's or an instance's call has no frame: 0 is never a callee's, whose frame is above `frame`).
-  size_t frame;                 ///< The offset of the frame whose instruction the record continues: the top frame when it was made (the caller's guest frame, for a chained record too). The record goes when that frame does (a template's budget unwind, interp.c).
-  const GLTANG_Type * type;     ///< The type that asked, or NULL for a native. Held by a registry the execution retains.
-  const GLTANG_LibraryMember * member;  ///< The native that asked, or NULL for a type.
-  GLTANG_Value slots[];         ///< state, previous record, result, requested callee, its arguments, then the operands.
-} GLTANG_PendingObject;
+#define GLTANG_CALLBACK_OP_MASK 0xFFu
+#define GLTANG_CALLBACK_CHAINED 0x100u
+/** @brief A record's saved values, in order; a chained record's operands (the call it continues) follow. */
+#define GLTANG_SAVED_STATE 0u    ///< The state the callback named.
+#define GLTANG_SAVED_OWNER 1u    ///< What asked: the instance (the operation's `self`), or the native's value.
+#define GLTANG_SAVED_DELIVER 2u  ///< GLTANG_Execution::deliver_frame as it was before this record's callee.
+#define GLTANG_SAVED_FIXED 3u
+/** @brief Most operands of a call a chained record continues: the callee and its arguments. */
+#define GLTANG_CHAIN_OPERANDS_MAX (1u + GLTANG_GUEST_CALL_ARGS_MAX)
 
-/** @brief GLTANG_PendingObject::flags: its value is the result of the call the record below it waits for (a native or a callable instance in the middle of a chain), not an instruction's. */
-#define GLTANG_PENDING_FLAG_CHAINED 0x1u
-/** @brief The fixed slots of a pending record. */
-#define GLTANG_PENDING_STATE 0u
-#define GLTANG_PENDING_PREVIOUS 1u
-#define GLTANG_PENDING_RESULT 2u
-#define GLTANG_PENDING_CALLEE 3u
-#define GLTANG_PENDING_ARGS 4u
+/**
+ * @brief What the continuation in progress was read from: a record's values, copied
+ *   before core popped it (grcore_continuation_resume), and roots while
+ *   GLTANG_Execution::resume_active is set. Never present at a pause: the
+ *   instruction run again consumes it before its next poll of the guest frame.
+ */
+typedef struct GLTANG_Resumption {
+  uint8_t op;                  ///< The GLTANG_TypeOp that asked; GLTANG_TYPE_OP_COUNT for a native.
+  uint32_t step;               ///< The callback's dispatch step.
+  uint32_t continuation;       ///< Index into the owner's continuation table.
+  uint32_t operand_count;      ///< Chained only: operands of the call to run again.
+  GLTANG_Value owner;
+  GLTANG_Value state;
+  GLTANG_Value result;         ///< The callee's value.
+  GLTANG_Value operands[GLTANG_CHAIN_OPERANDS_MAX];
+} GLTANG_Resumption;
 
 /** @brief The instance stands for an error (handle.h): falsy, and it contaminates as an engine error value does, but it is none. */
 #define GLTANG_CUSTOM_FLAG_ERROR 0x1u
@@ -413,6 +413,7 @@ struct GLTANG_NativeCall {
   bool scope_oom;               ///< A handle or a value could not be made: the call's value is Out of memory.
   bool scope_unwind;            ///< A constructor's poll ordered the run to stop.
   bool requested;               ///< gltang_call_guest was called: it accepted a request (the callback has to return PENDING or true), or refused one (`guest_refused`).
+  bool request_standing;        ///< gltang_call_guest made core's request (a/call_request.h) for this call.
   bool guest_refused;           ///< gltang_call_guest refused a request: the call is `Host function failed` whatever the callback does after it (no later answer or status clears it).
   uint8_t owner_kind;           ///< 0: `owner` is a type or NULL; 2: it is a resumable native's member.
   uint8_t op;                   ///< With a type: the GLTANG_TypeOp.
@@ -429,6 +430,7 @@ struct GLTANG_NativeCall {
   GLTANG_ErrorKind error;
   size_t frame_floor;           ///< Index in GLTANG_Execution::frames of this call's first (outermost) frame.
   GLTANG_Handle answer_handle;  ///< GLTANG_CALL_HANDLE.
+  GLTANG_Value self;            ///< Set for a callback that may ask for a guest call: the instance it is called on, or the native's value.
 };
 
 /** @brief How much of a GLTANG_NativeCall a call zeroes before it runs: its first fields (see the struct). */
@@ -523,18 +525,8 @@ typedef struct GLTANG_Activation {
   uint64_t scope_id;            ///< The call's budget scope; 0 for the main program.
   GLTANG_ScopePolicy policy;
   size_t temp_base;             ///< GLTANG_Execution::temp_count when the call began.
-  size_t call_frame;            ///< The offset of the frame the template's top level runs in (a pending record's callee, pending.c).
+  size_t call_frame;            ///< The offset of the frame the template's top level runs in (a continuation record's callee, pending.c).
 } GLTANG_Activation;
-
-/** @brief A guest call a callback has asked for, between ::gltang_call_guest and the callback's return. The values are read from the handles at the request and not held by anything: nothing runs between. */
-typedef struct GLTANG_GuestRequest {
-  bool made;
-  uint32_t continuation;
-  uint32_t argc;
-  GLTANG_Value state;
-  GLTANG_Value callee;
-  GLTANG_Value args[GLTANG_GUEST_CALL_ARGS_MAX];
-} GLTANG_GuestRequest;
 
 /** @brief An instance gltang_handle_custom_bytes pinned, and the serial of the callback's scope it is pinned for (handle.c). */
 typedef struct GLTANG_Pin {
@@ -569,10 +561,9 @@ typedef struct GLTANG_HandleState {
   const GLTANG_Type * snapshot_refused;   ///< The source type that made the last snapshot take refuse, or NULL (a restore names by name only: execution.snapshot_refused_name).
   uint64_t context_serial;                ///< What a registry of thread-unsafe types is bound by (custom.c); 0 until the first attach.
   GLTANG_Value render_failure;            ///< The error a render stopped with (GLTANG_ST_ERROR); read at once, never held across a collection.
-  GLTANG_GuestRequest request;            ///< The request the callback running has made, read at once when it returns (custom.c, libvalue.c).
   uint64_t nested_requests;               ///< Requests run as a nested activation (a site inside a C loop); zero at every instruction site.
-  uint64_t suspensions;                   ///< Requests that suspended: a pending record was made.
-  uint64_t replayed_copies;               ///< A type's `copy` called while an instruction ran again to continue a pending record: zero by design, counted for the tests.
+  uint64_t suspensions;                   ///< Requests that suspended: a continuation record was asked for.
+  uint64_t replayed_copies;               ///< A type's `copy` called while an instruction ran again to continue from a record: zero by design, counted for the tests.
   GLTANG_Pin * pins;                      ///< Instances gltang_handle_custom_bytes pinned (grheap_pin), innermost callback's last; unpinned when the scope that pinned closes.
   size_t pin_count;
   size_t pin_capacity;
@@ -669,15 +660,17 @@ struct GLTANG_Execution {
   GRCORE_ActivationRef run_base_record;  ///< A nested run's REENTRY record: what it unwinds to.
   GLTANG_Value nested_value;    ///< The value the nested run's entry frame returned.
 
-  // Guest calls a host callback asked for (pending.c, AD-23). The records are heap
-  // objects; this is the only C state of a suspension, and it is in the execution,
-  // so a pause, a resume on another thread and an unwind find it.
-  GLTANG_Value pending_top;     ///< The innermost record (GLTANG_PendingObject), or 0. A root.
+  // Guest calls a host callback asked for (pending.c, AD-23). The record of a
+  // suspension is runtime-core's, a frame of the guest stack, and the request
+  // before it is core's too (a/call_request.h); what is here is this engine's
+  // way through the protocol.
   size_t deliver_frame;         ///< The offset of the frame whose return is the innermost record's callee's value; 0 when none (the one word a return tests).
-  size_t run_base_pending;      ///< The record depth at which a nested run began: what it unwinds to.
+  GLTANG_Resumption resume;     ///< The continuation in progress (resume_active).
+  uint32_t callee_count;        ///< Words of `callee` in use (the callee and its arguments, roots); 0 none.
+  GLTANG_Value callee[GLTANG_CHAIN_OPERANDS_MAX];  ///< What core's take of a request handed back, held until the callee is started.
   uint8_t suspend_mode;         ///< 0: a request is run as a nested activation (a site inside a C loop, or compiled code); 1: made at an instruction; 2: made by the call a record in the chain waits for.
-  bool request_made;            ///< A callback's request was recorded and GLTANG_V_UNWIND returned for it: the run loop starts the callee instead of unwinding.
-  bool resume_active;           ///< The innermost record's value has been delivered, and the instruction (or call) is being run again to continue from it.
+  bool request_made;            ///< A callback's request was taken (the record is on the guest stack) and GLTANG_V_UNWIND returned for it: the run loop starts the callee instead of unwinding.
+  bool resume_active;           ///< A record was delivered to and popped, and the instruction (or call) is being run again to continue from it (`resume`).
   uint32_t test_fail_pending_at; ///< Tests only (gltang_vm_test_fail_pending_at): the record made at this count is refused; 0 never.
   uint32_t test_pending_made;   ///< Records made since the seam was set.
   uint64_t frames_unwound;
@@ -797,6 +790,20 @@ static inline bool gltang_vm_callback_enter(GLTANG_Execution * exec, uint32_t st
   return true;
 }
 
+/**
+ * A continuation is about to run: core's resume has already put the frame inside it
+ * (the record's step, continuation c, poll index 0), so nothing is to be written at
+ * a first poll. As gltang_vm_callback_enter for what it returns.
+ */
+static inline bool gltang_vm_callback_resumed(GLTANG_Execution * exec, uint32_t step) {
+  if (exec->callback != GLTANG_CALLBACK_NONE) {
+    return false;
+  }
+  exec->callback = GLTANG_CALLBACK_MARKED;
+  exec->callback_step = step;
+  return true;
+}
+
 /** Ends the mark of the top guest frame (grcore_stack_callback_end); nothing for a frame without one. */
 void gltang_vm_callback_unmark(GLTANG_Execution * exec);
 
@@ -876,7 +883,6 @@ extern const GRHEAP_Type gltang_type_library;
 extern const GRHEAP_Type gltang_type_native;
 extern const GRHEAP_Type gltang_type_template;
 extern const GRHEAP_Type gltang_type_rng;
-extern const GRHEAP_Type gltang_type_pending;
 
 /**
  * @brief A static function the compiler is to inline wherever it is called: one body shared by an
@@ -1342,47 +1348,68 @@ GLTANG_Value gltang_vm_custom_text(GLTANG_Execution * exec, GLTANG_Value v, bool
 GLTANG_Value gltang_vm_host_attribute(GLTANG_Execution * exec, GLTANG_Value container, const char * name, size_t length, bool * found);
 
 // ---------------------------------------------------------------------------
-// Pending records (pending.c)
+// Guest calls from host callbacks, over runtime-core's records (pending.c)
 // ---------------------------------------------------------------------------
 
-/** @brief What a request needs to become a record. Values that are not in the temporaries are read from memory the collector does not move. */
-typedef struct GLTANG_PendingSpec {
-  const GLTANG_Type * type;
-  const GLTANG_LibraryMember * member;
-  GLTANG_TypeOp op;
-  uint32_t step;
-  uint32_t continuation;
-  bool chained;
-  bool in_temps;                ///< The state, the callee and the arguments are in the temporaries from `temp_base` (the collector keeps them up to date); else in `state`, `callee` and `args`, which the collector does not move.
-  size_t temp_base;
-  GLTANG_Value state;
-  GLTANG_Value callee;
-  const GLTANG_Value * args;
-  size_t argc;
-  const GLTANG_Value * operands;
-  size_t operand_count;
-} GLTANG_PendingSpec;
+/**
+ * @brief Makes core's call request for the callback `call` is running: the callee
+ *   and arguments, and the values the record will keep. Called by
+ *   gltang_call_guest, which checked them. No GC point.
+ * @return core's result.
+ */
+GRCORE_Result gltang_vm_request_make(GLTANG_NativeCall * call, GLTANG_Value callee, const GLTANG_Value * args, size_t argc, uint32_t continuation, GLTANG_Value state);
+/** @brief Drops core's request, if there is one. */
+void gltang_vm_request_drop(GLTANG_Execution * exec);
+/**
+ * @brief Takes core's request: pushes the record at dispatch step `step` and hands
+ *   back the callee and its arguments.
+ * @param callee_and_args Room for GLTANG_CHAIN_OPERANDS_MAX words; the callee, then its arguments.
+ *   They are not rooted: hold them before the next GC point.
+ * @param argc Set to the number of arguments.
+ * @param failed Set when false is returned: the operation's value (the recursion limit,
+ *   out of memory, or ::GLTANG_V_UNWIND). The request is gone either way.
+ */
+bool gltang_vm_request_take(GLTANG_Execution * exec, uint32_t step, GLTANG_Value * callee_and_args, size_t * argc, GLTANG_Value * failed);
+/**
+ * @brief The request of a site that cannot suspend: takes it (the record is pushed), runs the
+ *   callee as a nested activation above the record, and delivers its value to it.
+ * @return True with GLTANG_Execution::resume holding what the continuation is called with (and
+ *   `resume_active` set); false with `*value` the operation's value (a failure, or
+ *   ::GLTANG_V_UNWIND), and no record.
+ */
+bool gltang_vm_request_call_nested(GLTANG_Execution * exec, uint32_t step, GLTANG_Value * value);
+/**
+ * @brief The suspension: takes the request of the callback that ran at dispatch step `step` and
+ *   holds what it asked for in GLTANG_Execution::callee for the interpreter. Called when the
+ *   callback's activation record has been left (a record cannot be pushed under one).
+ * @return True with `request_made` set (the operation's value is ::GLTANG_V_UNWIND); false with
+ *   `*failed` the operation's value.
+ */
+bool gltang_vm_request_suspend(GLTANG_Execution * exec, uint32_t step, GLTANG_Value * failed);
+/**
+ * @brief The callee's value `result` goes to the record on top of the guest stack:
+ *   delivers it, copies the record into GLTANG_Execution::resume, sets
+ *   `resume_active` and pops the record (core's resume, which enters the record's
+ *   continuation in the frame below).
+ * @param chained Set when the value is the result of a call the record below waits for.
+ */
+void gltang_vm_continuation_deliver(GLTANG_Execution * exec, GLTANG_Value result, bool * chained);
+/** @brief Ends a delivery whose instruction (or chained call) answered before it reached the record's step. */
+void gltang_vm_continuation_unconsumed(GLTANG_Execution * exec);
+/** @brief Ends any delivery or request in flight (an unwind, whose frames took the records). */
+void gltang_vm_continuation_reset(GLTANG_Execution * exec);
+/** @brief deliver_frame read off the stack: the frame above the innermost record, or 0. For an unwind that popped records. */
+size_t gltang_vm_continuation_callee_frame(const GLTANG_Execution * exec);
+/** @brief Whether the frame is a continuation record. */
+static inline bool gltang_vm_frame_is_record(const GRCORE_Stack * stack, GRCORE_FrameRef frame) {
+  GRCORE_FrameKind kind;
+  return grcore_stack_frame_kind(stack, frame, &kind) == GRCORE_OK && kind == GRCORE_FRAME_BOUNDARY;
+}
 
-/** @brief Makes a record and makes it the innermost. A GC point. @return The record, or a failure value (out of memory, or an unwind). */
-GLTANG_Value gltang_vm_pending_push(GLTANG_Execution * exec, const GLTANG_PendingSpec * spec);
-/** @brief Unlinks the innermost record. */
-void gltang_vm_pending_pop(GLTANG_Execution * exec);
-/** @brief Lets go of the innermost record after an instruction (or a chained call) run again to continue from it answered before it reached the record's step, and ends the delivery. */
-void gltang_vm_pending_unconsumed(GLTANG_Execution * exec);
-/** @brief Unlinks records until `depth` are left, and ends any delivery or request in flight (an unwind). */
-void gltang_vm_pending_drop_to(GLTANG_Execution * exec, size_t depth);
-/** @brief The number of records. */
-size_t gltang_vm_pending_depth(const GLTANG_Execution * exec);
-/** @brief Says which frame's return is the innermost record's callee's value. */
-void gltang_vm_pending_set_callee_frame(GLTANG_Execution * exec, size_t offset);
-/** @brief Hands the callee's value to the innermost record, and marks the operation as running again from it. */
-void gltang_vm_pending_deliver(GLTANG_Execution * exec, GLTANG_Value result);
-/** @brief The pending heap type's image hooks: the owner by name (a type, or a native's library path). */
-GRHEAP_Result gltang_vm_pending_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * writer);
-GRHEAP_Result gltang_vm_pending_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, void * user);
-/** @brief A native library member in an image, by its library path and name (snapshot.c). */
-GRHEAP_Result gltang_vm_image_put_member(const GLTANG_Execution * exec, const GLTANG_LibraryMember * member, GRHEAP_ImageWriter * w);
-GRHEAP_Result gltang_vm_image_get_member(const GLTANG_Execution * exec, GRHEAP_ImageReader * r, const GLTANG_LibraryMember ** out);
+/** @brief The innermost guest frame: the top one, or the one under the continuation records on top of it. */
+static inline GRCORE_FrameRef gltang_vm_guest_top(const GRCORE_Stack * stack) {
+  return grcore_stack_guest_frame(stack);
+}
 /** @brief A host-defined type in an image, by name, version and table hash (custom.c); a refusal is recorded by name. */
 GRHEAP_Result gltang_vm_image_put_type(GLTANG_Execution * exec, const GLTANG_Type * type, GRHEAP_ImageWriter * w);
 GRHEAP_Result gltang_vm_image_get_type(GLTANG_Execution * exec, GRHEAP_ImageReader * r, const GLTANG_Type ** out);

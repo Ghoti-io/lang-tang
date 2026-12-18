@@ -4,8 +4,8 @@
 #
 --- a/src/vm/execution.c
 +++ b/src/vm/execution.c
-@@ -118,8 +118,7 @@
-   if (!top.offset) {
+@@ -121,8 +121,7 @@
+   if (!top.offset || gltang_vm_frame_is_record(stack, top)) {
      return false;
    }
 -  exec->standing = false;

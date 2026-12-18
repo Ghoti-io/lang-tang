@@ -372,10 +372,12 @@ the engine only says when a callback begins and ends
 - A callback that asked for a guest call leaves its frame inside the step, at
   index 0, until the value is delivered: a pause, a walk or a snapshot in the
   callee shows where the value goes.
-- The position's `continuation` field stays 0: core numbers a continuation when
-  it resumes its own continuation record, and this engine's pending records are
-  not core's. So the k-th poll of a callback's body and the k-th poll of its
-  continuation at the same step read alike.
+- A continuation runs with the position's `continuation` set (the table index plus
+  one; 0 is the callback's body): runtime-core sets it when the record is
+  resumed. So the k-th poll of a body and the k-th poll of its continuation at
+  the same step do not read alike. While a callee with no frame of its own runs
+  above a record (a native or an instance in the middle of a chain), its
+  callbacks' polls read the record's position and are not counted.
 
 `tests/unit/test_poll_identity.cpp` reads the identity at every such poll on the
 interpreter and with every function compiled, and carries a waiting frame
@@ -1343,72 +1345,72 @@ accepts, too many arguments; each returns `GLTANG_ERR_INVALID` and fails the who
 stays: the call object's `guest_refused` is read where the call's value is made (`call_result`, the
 bracket's cold half), so an answer, a decline or any status the callback gives after the refusal does
 not clear it, and a request made before it does not run. A `PENDING` with no request, or a request
-followed by another status, is `Host function failed` too and runs nothing. The values are read out of
-the handles at the request into one `GLTANG_GuestRequest` (in the handle state, so the execution struct
-did not grow), which is a root from then until the callback returns (`gltang_vm_handles_enumerate`
-reports it while `made`): a callback should touch nothing but its return, and one that pops the handle
-frame its values were in, or allocates, still has its request kept and updated by the collector. From
-there they go into the execution's temporaries while the pending record is made; a native's frame,
-which is a heap block its record covers, holds them for it.
+followed by another status, is `Host function failed` too and runs nothing.
 
-**What a suspension holds.** The bracket (the activation record, the unit of native depth, the
-handle scope, `in_host`) closes at the return of `PENDING`. What stays is one heap object, the
-*pending record* (`GLTANG_OBJ_PENDING`, `src/vm/pending.c`; never a language value; every slot
-strong and traced; stores through the barrier): the owner (the type, or the native's member), the
-operation, the dispatch step, the continuation index, the state, a slot for the callee's value, the
-requested callee and arguments, and, for a record in the middle of a chain, the operands of the call
-it continues. Each record names two frames by offset: `frame`, the frame of the instruction it
-continues (the top frame when it is made, for a chained record too: its call is made from that
-instruction's frame), and `callee_frame`, the frame its callee runs in (0 while it has none: a native's
-or an instance's call has no frame of its own, and 0 is never a callee's, whose frame is above
-`frame`). The records form a chain held by the execution (`pending_top`, a root), and the frame
-of the callee is named by one word (`deliver_frame`, a frame offset), which is what the interpreter's
-`RET`, a template's `HALT` and a compiled function's return test: `frame.offset == deliver_frame`,
-a load and a compare, and a return that is not a callee's pays nothing else. Nothing of the callback
-is on the C stack, so a pause (the callee's polls), a resume on any thread, the collector's moves
-and an unwind need nothing of it: an unwind drops the chain (`gltang_vm_pending_drop_to`), so no
-continuation runs and nothing is left; a nested run (AD-23) drops what it opened; a template's own
-budget scope that stops lets go of every record whose instruction's frame (`frame`) went with the
-template's frames, whatever its callee was (a native in the middle of a chain has no frame, so the
-callee's frame cannot say it), and the record whose callee is the template itself takes the limit
-error as its callee's value. The
-operands of the instruction stay on the caller's operand stack, as roots, for the whole call.
-Core keeps no activation record while the callee runs (the existing resumable native kept none
-either; `grcore_boundary_*` is the cross-engine record of a later story): the `depth`, `records`
-and `scopes` test natives read the same inside the callee as before the callback, and a test holds
-it.
+**What holds the request and the suspension.** Both are runtime-core's. The values are read out of the
+handles into core's call request (`grcore_call_request`, `a/call_request.h`), which roots them, holds one
+request at a time and refuses a snapshot while it stands. The bracket (the activation record, the unit of
+native depth, the handle scope, `in_host`) then closes, and the engine takes the request
+(`grcore_call_request_take`, after the activation record is left, because a frame cannot be pushed under
+one). The take pushes core's *continuation record* (`a/continuation.h`), a frame of the guest stack above
+the frame whose instruction called the callback: the callback id, the continuation index, the dispatch
+step and the saved values. The callback id is the `GLTANG_TypeOp` that asked (`GLTANG_TYPE_OP_COUNT` for a
+native), with a chained bit when the record's value is the result of the call the record below waits for;
+the saved values are the state, the owner (the instance the operation was called on, or the native's
+value), the previous `deliver_frame` and, for a chained record, the callee and arguments of the call it
+continues. Core traces them, moves them, puts them in a snapshot and unwinds them with the frames; this
+engine keeps no copy. The callee and its arguments, which the take hands back, are held in the execution
+(`callee`, roots) until the callee is started.
+
+The frame of the callee is named by one word (`deliver_frame`, a frame offset), which is what the
+interpreter's `RET`, a template's `HALT` and a compiled function's return test: `frame.offset ==
+deliver_frame`, a load and a compare, and a return that is not a callee's pays nothing else. Nothing of
+the callback is on the C stack, so a pause (the callee's polls), a resume on any thread, the collector's
+moves and an unwind need nothing of it: an unwind pops the records with the frames, so no continuation
+runs and nothing is left; a template's own budget scope that stops takes the records of the calls made in
+the frames it removes, and a record left on top is the one whose callee is the template itself, which
+takes the limit error as its callee's value. The operands of the instruction stay on the caller's operand
+stack, as roots, for the whole call. No activation record is kept while the callee runs: the `depth`,
+`records` and `scopes` test natives read the same inside the callee as before the callback, and a test
+holds it.
+
+**A record is a level of guest depth.** It is a frame, and the guest-depth budget counts it as one.
+Recursion through a resumable callback therefore costs two levels a turn, the function's frame and the
+record, and ordinary calls cost what they did. A callee that the budget refuses is the recursion-limit
+error as the callee's value, which the continuation is given; a *record* it refuses is that error as the
+operation's value, and no continuation runs.
 
 **Making the call, delivering the value.** `unwound_or_request:` in `src/vm/interp.c`, reached only from the
 instructions that can reach a type's operation, first asks `exec->request_made`: the callback's request is
 returned up the C frames as `GLTANG_V_UNWIND` (every caller already hands that up unchanged, so no
 intermediate function changed) with that flag, and `pending_step` (a function of its own, so that the loop's
-code and registers are what they were) starts the callee exactly as a `CALL` does for its kind: a function
-(arity, depth and frame checks; a callee that cannot be entered is the *error value* as the
-callee's result, not a failure of the request), a template (its activation and budget scope), a
+code and registers are what they were) starts the callee above the record exactly as a `CALL` does for its
+kind: a function (arity, depth and frame checks; a callee that cannot be entered is the *error value* as
+the callee's result, not a failure of the request), a template (its activation and budget scope), a
 native (marked as the call a record waits for, so a resumable native that asks again chains), a
 callable instance (the same), anything else `Invalid function call`. A value with no frame to run
-in is delivered at once. The return that finds the callee's frame (`RET`, a template's `HALT`, a compiled function's return) calls
-`pending_step` with the value: it hands the value to the innermost record and *runs the
-instruction again*, from the saved frame, taking back its fuel (it was charged the first time, and the loop adds it again); if the
-record belongs to a chained call, that call is run again instead and its value goes on to the record
-below. Running the instruction again is what makes the stack effect of every instruction (the drop
-count, the push, the jump target of `ITER_NEXT`, a setter's value) the instruction's own and not a
-second copy of it.
+in is delivered at once. The return that finds the callee's frame (`RET`, a template's `HALT`, a compiled
+function's return) calls `pending_step` with the value: it delivers it to the record on top, copies the
+record's values into the execution (`resume`, roots while the delivery is open), pops the record
+(`grcore_continuation_resume`, which puts the frame below inside the continuation) and *runs the
+instruction again*, from the saved frame, taking back its fuel (it was charged the first time, and the loop
+adds it again); if the record belongs to a chained call, that call is run again instead and its value goes
+on to the record below. Running the instruction again is what makes the stack effect of every instruction
+(the drop count, the push, the jump target of `ITER_NEXT`, a setter's value) the instruction's own and not a
+second copy of it, and because every earlier step is replayed without calling anything, each host hook
+runs once per logical operation.
 
 **A replay that answers before its step.** The operation run again can answer by a rule of its own
 before it reaches the record's step, when the callee changed what the rule reads: an instance the
 callee marked as an error is `false` to `as bool` (`ops.c`) and is the value of `+` (`custom.c`)
-without its type being asked; a resumable native run again can be refused before it takes its record
+without its type being asked; a resumable native run again can be refused before it takes the record's values
 (the copy of its arguments, its activation record: `call_resumable_native`); the heap copy of more than
 seventeen operands can be refused before a continuation's bracket opens; an `ATTR` whose name constant
-cannot be made unwinds. The record then holds a value no continuation will take, and its delivery mark
-would make the next return from a frame at the same place deliver to it. It is let go in one place,
-not at each early answer: every site that suspends ends with `SUSPEND_END` (`interp.c`), which lets go
-of the innermost record if its value was delivered (`resume_active`) and no continuation took it
-(`gltang_vm_pending_unconsumed`); `pending_step` does the same after a chained call run again, and
-`call_resumable_native` after its own refusals. A new record ends any delivery too, so a continuation
-that asks again never leaves its own record under the new one. An unwind drops the chain whole, as
-above.
+cannot be made unwinds. The delivery then holds a value no continuation will take, and the next operation
+would take it for its own. It is ended in one place, not at each early answer: every site that suspends ends
+with `SUSPEND_END` (`interp.c`), which ends a delivery no continuation took (`resume_active`,
+`gltang_vm_continuation_unconsumed`); `pending_step` does the same after a chained call run again, and
+`call_resumable_native` after its own refusals.
 
 **Dispatch steps.** An operation's callbacks have fixed places in it, and *replay* is how a record
 continues from its own: the operation runs again from the start, a callback whose step is before
@@ -1433,9 +1435,9 @@ the callback's place within one execution of one instruction, not within the who
 
 **Charging.** The entry callback and every continuation are each charged as a native call plus one unit
 per `GLTANG_WORK_BYTES_PER_FUEL` bytes answered; the request is charged as the `CALL` of its callee is;
-the callee's work is its own; memory is the context's counting allocator (the pending record is a heap
-object); native depth is held while a callback body runs and never while the callee does; guest depth is
-the callee frame's. A callback whose work the guest controls polls the runtime (`gltang_call_poll`).
+the callee's work is its own; memory is the context's counting allocator (the record is part of the guest
+stack); native depth is held while a callback body runs and never while the callee does; guest depth is
+the record's level and the callee frame's. A callback whose work the guest controls polls the runtime (`gltang_call_poll`).
 
 **The sites that cannot suspend (the audit).** Every caller of `invoke` (`src/vm/custom.c`), and what it
 does with a request:
@@ -1448,7 +1450,7 @@ does with a request:
 | `unary_like`: negate, attribute get and set, index get and set, slice | `NEG`, `ATTR`, `SET_ATTR`, `INDEX`, `SET_INDEX`, `SLICE` | suspends |
 | `unary_like`: attribute get | `use a.b` (`gltang_vm_resolve`, `libvalue.c`) | nested |
 | `gltang_vm_custom_iterator_begin`, `_iterator_next` | `ITER_INIT`, `ITER_NEXT` | suspends |
-| `gltang_vm_custom_call` | `CALL` of an instance; and the call a pending record waits for | suspends; chains |
+| `gltang_vm_custom_call` | `CALL` of an instance; and the call a record waits for | suspends; chains |
 | `gltang_vm_custom_cast` | `CAST` | suspends |
 | `gltang_vm_custom_text` | `PRINT` and `CAST` to string of an instance | suspends |
 | `gltang_vm_custom_text` | `gltang_vm_render` of an element inside a container, the text of a container in a concatenation or a cast | nested |
@@ -1462,7 +1464,8 @@ operand, since a built-in one reaches no callback that can ask; for the binary o
 iterator and a call it is a test of the operand, so that a container holding instances stays a site that cannot
 suspend), the resumable entry of `gltang_vm_call_native` sets it for a resumable native the interpreter calls
 (`!compiled`), and `pending_step` sets it to 2 around a call a record waits for; anywhere else it is 0, which is the safe default, and a request at a 0 site is run as a nested
-activation (`gltang_vm_call_guest`): a Tang function callee only (anything else, and any callee while the
+activation (`gltang_vm_call_guest`) above a record of the same kind, so that its continuation is numbered and its
+state is core's as anywhere else: a Tang function callee only (anything else, and any callee while the
 program is not running, is `Host function failed`), a pause inside is an unwind that stops at the record, and
 a statistic (`nested_requests`) counts them. The corpus test asserts it is zero at every instruction site
 (ledger row D-057 records the departure). The statistic is read through a test hook
@@ -1480,15 +1483,15 @@ interpreter is again the tier that services it: "Host-defined values in compiled
 JIT. The differential of the fixtures (JIT on against off) still gives identical answers, output and
 errors.
 
-**Snapshots.** A pause with records open round-trips. A record is a heap object whose slots are values and
-whose other fields are numbers (frame offsets the restored guest stack gives the same meaning, an index into
-a continuation table, an operation, a dispatch step); its owner is written by name: a type by name, version and
-table hash (which covers its continuation table), a native by its library path and name with the hash of its
-continuation table. A restore refuses a native that is missing, not resumable or has another table, and a type
-that does not resolve, and checks the index against the table it found. The one C field a return reads,
-`deliver_frame`, is in the engine's blob. A take is refused (`GLTANG_ERR_INVALID`) in the states a pause never
-leaves: a request in flight, an instruction running again, a nested run. The tests take an image at every pause
-of nested, chained and sorting requests and finish each in an execution with types and natives of its own.
+**Snapshots.** A pause with records open round-trips. A record is a frame of the guest stack, which core's
+stack section carries, values and all. Its owner is a value like any other: an instance restores by its
+type's name, version and table hash (which covers its continuation table), and a native by its library path
+and name, with the hash of its continuation table if it had one. A restore refuses a native that was
+resumable and is missing, not resumable or has another table, and a type that does not resolve; the index a
+record holds is checked against the table when its continuation is called. The one C field a return reads,
+`deliver_frame`, is in the engine's blob. A take is refused (`GLTANG_ERR_INVALID`) in the states a pause
+never leaves: a request in flight, an instruction running again. The tests take an image at every pause of
+nested, chained and sorting requests and finish each in an execution with types and natives of its own.
 
 **The cost of a callback that asks for nothing.** `RET`, `HALT` and the return of a compiled function each
 gained the one load and compare above. The operation bracket gained a load of the request flag and a few
@@ -1574,7 +1577,7 @@ slots, the handle API's stored copy (`slot_set`, `array_push`, `map_set`, a nati
 element copies of a slice and of an array concatenation. `gltang_vm_is_container` stays where an array's or a
 map's structure is meant. The copy is the type's `copy` operation when it answers (through the operation
 bracket, entered directly rather than through the replay machinery, since a copy can run inside an instruction
-that is running again to continue a pending record whose step it is not; it cannot ask for a guest call, and an
+that is running again to continue from a record whose step it is not; it cannot ask for a guest call, and an
 answer that is not a new instance of the type is `Host function failed`), and otherwise the default: a new
 instance, each strong slot copied as a stored value is, each weak slot given the same target (or the cleared
 mark), the bytes and the error mark copied exactly. It shares the container copy's depth limit and pacing, and is
@@ -1588,7 +1591,7 @@ default copy. (It used to get the default copy all the same, which reopened the 
 rule closes.) On a value type with no finalizer a decline makes the default copy. Two consequences
 worth knowing: an operation's answer is stored as it is (the compiler takes an operator's value to be new and
 emits no `ADOPT` for it), so a value type's operations answer new instances; and `copy` runs once per store even
-when the instruction runs again to continue a pending record. No instruction copies before a step that can
+when the instruction runs again to continue from a record. No instruction copies before a step that can
 suspend: `ADOPT` is an instruction of its own, an array's or a map's store calls no hook after its copy, a
 concatenation and a slice ask no type, and a custom container's store hands the value to the type uncopied (a
 copy the type makes through the handle API is made in its first entry, which a continuation does not repeat). The
@@ -4052,11 +4055,11 @@ the success criterion is no exits on the custom-type corpus at that threshold.
 standing at the instruction (`exec->standing`), with its fuel charged once, and with the interpreter's
 suspend mode, `suspend_mode = 1` ("made at an instruction"). The story's text named a mode 2 for "compiled:
 leave before"; the build uses 1, because a compiled operation is exactly an instruction's operation and 2 is
-already the mode of a call a pending record waits for (`pending_step`). Nothing the interpreter decides is
+already the mode of a call a record waits for (`pending_step`). Nothing the interpreter decides is
 decided again: answers, declines and the language's defaults after them, reflection, the error rule.
 
-*A request is a leave before the operation.* When the type's callback asks for a guest call, the pending
-record is pushed as the interpreter's would be, and the helper answers `GLTANG_JIT_STATUS_REQUEST`, which
+*A request is a leave before the operation.* When the type's callback asks for a guest call, the
+continuation record is pushed as the interpreter's would be, and the helper answers `GLTANG_JIT_STATUS_REQUEST`, which
 carries runtime-jit's `GRJIT_NATIVE_BEFORE`: compiled code leaves with the frame state before the call, the
 deopt hook rebuilds the chain at the instruction, and the interpreter starts the guest call and then runs the
 instruction again, which finds its record and continues from the step it holds (the fuel the step already

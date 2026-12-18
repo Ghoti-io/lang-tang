@@ -4,12 +4,12 @@
 #
 --- a/src/vm/interp.c
 +++ b/src/vm/interp.c
-@@ -1363,7 +1363,7 @@
-       while (exec->pending_top) {
-         const GLTANG_PendingObject * record = gltang_object(exec->pending_top);
-         if (record->frame < stopped->call_frame) {
--          to_record = record->callee_frame == stopped->call_frame;
-+          to_record = false;
-           break;
-         }
-         gltang_vm_pending_pop(exec);
+@@ -1387,7 +1387,7 @@
+       // The records of the calls made in the frames just gone went with them. One now on top waits for this
+       // call's value (a host callback asked for the template): it takes the limit error as the callee's value.
+       gltang_vm_continuation_reset(exec);
+-      const bool to_record = gltang_vm_frame_is_record(stack, grcore_stack_top(stack));
++      const bool to_record = false;
+       exec->deliver_frame = gltang_vm_continuation_callee_frame(exec);
+       // The callee's half-built objects are released: whatever it had pinned
+       // while it was stopped is let go, and the frames are gone.

@@ -350,14 +350,6 @@ static GRHEAP_Result image_get_member(const GLTANG_Execution * exec, GRHEAP_Imag
   return GRHEAP_OK;
 }
 
-GRHEAP_Result gltang_vm_image_put_member(const GLTANG_Execution * exec, const GLTANG_LibraryMember * member, GRHEAP_ImageWriter * w) {
-  return exec ? image_put_member(exec, member, w) : GRHEAP_ERR_INVALID;
-}
-
-GRHEAP_Result gltang_vm_image_get_member(const GLTANG_Execution * exec, GRHEAP_ImageReader * r, const GLTANG_LibraryMember ** out) {
-  return exec ? image_get_member(exec, r, GLTANG_MEMBER_NATIVE, false, out) : GRHEAP_ERR_INVALID;
-}
-
 GRHEAP_Result gltang_vm_library_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * w) {
   const GLTANG_Execution * exec = gltang_vm_execution_of(context);
   GLTANG_LibraryObject * object = payload;
@@ -397,6 +389,11 @@ GRHEAP_Result gltang_vm_native_snapshot(GRCORE_Context * context, void * payload
   GRHEAP_Result r = grheap_image_writer_write(w, &present, sizeof present);
   if (r == GRHEAP_OK && object->member) {
     r = image_put_member(exec, object->member, w);
+    // A record of a suspended call may name an index of this table, so the destination's has to be it.
+    const uint64_t table = object->member->continuation_count ? object->member->continuations_hash : 0;
+    if (r == GRHEAP_OK) {
+      r = grheap_image_writer_write(w, &table, sizeof table);
+    }
   }
   object->member = NULL;
   return r;
@@ -416,6 +413,15 @@ GRHEAP_Result gltang_vm_native_restore(GRCORE_Context * context, void * payload,
     return GRHEAP_ERR_INVALID;
   }
   res = image_get_member(exec, r, GLTANG_MEMBER_NATIVE, true, &member);
+  uint64_t table = 0;
+  if (res == GRHEAP_OK) {
+    res = grheap_image_reader_read(r, &table, sizeof table);
+  }
+  // A native that was resumable is refused by a destination where it is not, or has another table.
+  if (res == GRHEAP_OK && table != 0
+      && (!(member->native_flags & GLTANG_NATIVE_FLAG_RESUMABLE) || member->continuations_hash != table)) {
+    res = GRHEAP_ERR_INVALID;
+  }
   if (res == GRHEAP_OK) {
     object->member = member;
   }
@@ -480,7 +486,6 @@ static const GRHEAP_Type * resolve_type(void * user, const char * name) {
     &gltang_type_integer, &gltang_type_float, &gltang_type_string, &gltang_type_array,
     &gltang_type_array_store, &gltang_type_map, &gltang_type_map_store, &gltang_type_error,
     &gltang_type_library, &gltang_type_native, &gltang_type_template, &gltang_type_rng,
-    &gltang_type_pending,
   };
   for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
     if (!strcmp(types[i]->name, name)) {
@@ -1070,7 +1075,7 @@ GLTANG_Result gltang_snapshot_take(GLTANG_Execution * execution, GLTANG_Snapshot
   if (execution->handles && (execution->handles->persistent_live || execution->handles->held_library_count || execution->handles->owned_member_count)) {
     return GLTANG_ERR_UNSUPPORTED;
   }
-  if (execution->run_base_pending || execution->request_made || execution->resume_active) {
+  if (execution->request_made || execution->resume_active) {
     // A pause is taken between instructions of the outermost run, with no request in flight and no instruction
     // running again: a nested run cannot pause (a pause there is an unwind). Anything else is not a state an image
     // describes.

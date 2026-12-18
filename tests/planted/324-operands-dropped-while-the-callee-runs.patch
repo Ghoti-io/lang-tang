@@ -4,9 +4,9 @@
 #
 --- a/src/vm/interp.c
 +++ b/src/vm/interp.c
-@@ -280,7 +280,7 @@
+@@ -290,7 +290,7 @@
    GRCORE_Stack * stack = grcore_context_stack(context);
-   uint64_t * S = grcore_stack_slots(stack, grcore_stack_top(stack));
+   uint64_t * S = grcore_stack_slots(stack, gltang_vm_guest_top(stack));
    S[GLTANG_F_PC] = exec->current_offset;
 -  S[GLTANG_F_SP] = sp;
 +  S[GLTANG_F_SP] = sp - 1u;

@@ -412,7 +412,7 @@ static uint32_t hook_deopt(void * context, uint64_t cause) {
       GRCORE_FrameRef frame = grcore_stack_top(stack);
       for (size_t f = 0; f < frame_count; ++f) {
         size_t slots = 0;
-        if (grcore_stack_slot_count(stack, frame, &slots) == GRCORE_OK) {
+        if (!gltang_vm_frame_is_record(stack, frame) && grcore_stack_slot_count(stack, frame, &slots) == GRCORE_OK) {
           const uint64_t * words = grcore_stack_slots(stack, frame);
           for (size_t w = H; w < slots; ++w) {
             if (gltang_v_is_object(words[w]) && !grheap_contains(exec->heap, (const void *)(uintptr_t)words[w])) {

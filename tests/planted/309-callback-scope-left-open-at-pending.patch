@@ -4,21 +4,21 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -349,7 +349,6 @@
-     values[2u + i] = request->args[i];
+@@ -582,7 +582,6 @@
+     return false;
    }
-   request->made = false;
+   const bool standing = call->request_standing;
 -  gltang_vm_call_abandon(call);
    *declined = false;
-   const size_t request_base = gltang_vm_temp_mark(exec);
-   bool held_request = true;
+   GRCORE_CallTarget target = {0};
+   const bool suspends = exec->suspend_mode != 0;
 --- a/src/vm/libvalue.c
 +++ b/src/vm/libvalue.c
-@@ -745,7 +745,6 @@
-     const uint32_t request_argc = request->argc;
-     const uint32_t request_index = request->continuation;
-     hs->request.made = false;
+@@ -723,7 +723,6 @@
+       return result;
+     }
+     // A guest call was asked for: close the callback (its scope, handles and text pointers go).
 -    gltang_vm_call_abandon(&call);
      exec->native_status = GLTANG_NATIVE_STATUS_OK;
-     if (exec->suspend_mode != 0) {
-       const bool chained = exec->suspend_mode == 2u;
+     const bool suspends = exec->suspend_mode != 0;
+     GRCORE_CallTarget target = {0};

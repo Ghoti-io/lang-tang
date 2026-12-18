@@ -21,205 +21,218 @@
 /**
  * @file
  *
- * Pending records: what a suspended host callback leaves (AD-23, type.h).
+ * Guest calls from host callbacks (AD-23, type.h), over runtime-core's call
+ * request and continuation record.
  *
- * A callback that asks for a guest call (::gltang_call_guest) returns, and its
- * bracket closes: no scope, handle, pin, text pointer, native-depth unit or
- * activation record of it stays. What stays is one heap object, the *pending
- * record*, held by the execution (`pending_top`, a root) and chained to the one
- * below it. It holds the continuation's index, the state the callback named, the
- * dispatch step, the owner, the requested call, and a slot for the callee's
- * value. The collector, a pause, a resume on any thread and an unwind find it
- * with no C state, because there is none.
+ * A callback that asks for a guest call (::gltang_call_guest) makes core's
+ * request and returns, and its bracket closes: no scope, handle, pin, text
+ * pointer, native-depth unit or activation record of it stays. The engine then
+ * takes the request, which pushes core's record on the guest stack above the
+ * frame whose instruction called the callback, and pushes the callee above it.
+ * The record holds the callback id, the continuation's index, the dispatch step
+ * and the saved values (vm_internal.h, GLTANG_SAVED_*); the collector, a pause,
+ * a resume on any thread, a snapshot and an unwind find it with no C state,
+ * because there is none.
  *
  * The callee's frame is the one `deliver_frame` names: when it returns, the
- * interpreter hands the value to the innermost record (gltang_vm_pending_deliver)
- * and runs the instruction again; the operation replays its earlier dispatch
- * steps as declines and calls the continuation at the step the record holds
- * (custom.c, libvalue.c). That is the whole of the protocol; this file is the
- * record's life.
+ * interpreter delivers the value to the record, copies the record into the
+ * execution, pops it (gltang_vm_continuation_deliver) and runs the instruction
+ * again. The operation replays its earlier dispatch steps as declines and calls
+ * the continuation at the step the record held (custom.c, libvalue.c), so every
+ * host hook runs once per logical operation.
  */
 
 #include <ghoti.io/lang-tang/macros.h>
 
-#include "../library/continuations.h"
 #include "test_hooks.h"
 #include "vm_internal.h"
 
-static void pending_trace(GRHEAP_Tracer * tracer, void * payload) {
-  GLTANG_PendingObject * object = payload;
-  for (uint32_t i = 0; i < object->slot_count; ++i) {
-    grheap_trace_word(tracer, &object->slots[i]);
-  }
-}
+#include <string.h>
 
-const GRHEAP_Type gltang_type_pending = GRHEAP_TYPE_INIT_CODEC("lang-tang pending", sizeof(GLTANG_PendingObject), pending_trace, NULL, NULL, gltang_vm_pending_snapshot, gltang_vm_pending_restore, &gltang_codec);
-
-// A record names what asked by name, as an instance names its type (custom.c): a type by its name, version and table
-// hash, which covers its continuation table; a native by its library path and name (snapshot.c), and its continuation
-// table by its hash. The rest of the record is slots (traced) and plain numbers, frame offsets included, which a
-// restored guest stack gives the same meaning.
-enum { PENDING_OWNER_TYPE = 1, PENDING_OWNER_NATIVE = 2 };
-
-GRHEAP_Result gltang_vm_pending_snapshot(GRCORE_Context * context, void * payload, GRHEAP_ImageWriter * writer) {
-  GLTANG_PendingObject * record = payload;
-  GLTANG_Execution * exec = gltang_vm_execution_of(context);
-  uint64_t owner = record->type ? PENDING_OWNER_TYPE : PENDING_OWNER_NATIVE;
-  GRHEAP_Result r = grheap_image_writer_write(writer, &owner, sizeof owner);
-  if (r == GRHEAP_OK && record->type) {
-    r = gltang_vm_image_put_type(exec, record->type, writer);
-  }
-  else if (r == GRHEAP_OK) {
-    // A native made at run time is the host's and has no name an image could use: the take refuses, naming nothing.
-    r = gltang_vm_image_put_member(exec, record->member, writer);
-    uint64_t table = gltang_continuations_hash(0, record->member->continuations, record->member->continuation_count);
-    if (r == GRHEAP_OK) {
-      r = grheap_image_writer_write(writer, &table, sizeof table);
+GRCORE_Result gltang_vm_request_make(GLTANG_NativeCall * call, GLTANG_Value callee, const GLTANG_Value * args, size_t argc, uint32_t continuation, GLTANG_Value state) {
+  GLTANG_Execution * exec = call->exec;
+  const bool native = call->owner_kind == 2u;
+  uint64_t saved[GLTANG_SAVED_FIXED + GLTANG_CHAIN_OPERANDS_MAX];
+  saved[GLTANG_SAVED_STATE] = state;
+  saved[GLTANG_SAVED_OWNER] = call->self;
+  saved[GLTANG_SAVED_DELIVER] = gltang_v_from_small_int((int64_t)exec->deliver_frame);
+  size_t count = GLTANG_SAVED_FIXED;
+  uint64_t id = native ? (uint64_t)GLTANG_TYPE_OP_COUNT : call->op;
+  if (exec->suspend_mode == 2u) {
+    // The call being continued is run again when this one's value is delivered: its callee
+    // (the native's value is `self`, an instance is its first operand) and arguments.
+    id |= GLTANG_CALLBACK_CHAINED;
+    if (native) {
+      saved[count++] = call->self;
+    }
+    for (size_t i = 0; i < call->argc; ++i) {
+      saved[count++] = call->args[i];
     }
   }
-  record->type = NULL;
-  record->member = NULL;
-  return r;
+  const GRCORE_CallRequest request = {
+    .callee_engine = exec->engine, .callee = callee, .args = args, .arg_count = argc,
+    .callback = id, .continuation = continuation, .saved = saved, .saved_count = count,
+  };
+  return grcore_call_request(grcore_context_stack(exec->context), &request);
 }
 
-GRHEAP_Result gltang_vm_pending_restore(GRCORE_Context * context, void * payload, GRHEAP_ImageReader * reader, void * user) {
-  (void)user;
-  GLTANG_PendingObject * record = payload;
-  GLTANG_Execution * exec = gltang_vm_execution_of(context);
-  uint64_t owner = 0;
-  GRHEAP_Result r = grheap_image_reader_read(reader, &owner, sizeof owner);
-  if (r != GRHEAP_OK) {
-    return r;
+void gltang_vm_request_drop(GLTANG_Execution * exec) {
+  GRCORE_Stack * stack = grcore_context_stack(exec->context);
+  if (grcore_call_request_pending(stack)) {
+    (void)grcore_call_request_drop(stack);
   }
-  if (owner == PENDING_OWNER_TYPE) {
-    const GLTANG_Type * type = NULL;
-    r = gltang_vm_image_get_type(exec, reader, &type);
-    // The table hash matched, so the table is the same: the index and the operation still name what they did.
-    if (r == GRHEAP_OK && (record->continuation >= type->continuation_count || record->op >= GLTANG_TYPE_OP_COUNT)) {
-      r = GRHEAP_ERR_INVALID;
+}
+
+bool gltang_vm_request_take(GLTANG_Execution * exec, uint32_t step, GLTANG_Value * callee_and_args, size_t * argc, GLTANG_Value * failed) {
+  GRCORE_Context * context = exec->context;
+  GRCORE_Stack * stack = grcore_context_stack(context);
+  if (exec->test_fail_pending_at != 0 && ++exec->test_pending_made == exec->test_fail_pending_at) {
+    // The tests' seam, gltang_vm_test_fail_pending_at: this record is refused as exhausted memory refuses one.
+    (void)grcore_call_request_drop(stack);
+    *failed = exec->roots[GLTANG_ROOT_OOM];
+    return false;
+  }
+  // The record is a frame, and counts a level of guest depth as any frame does.
+  if (grcore_context_depth(context, GRCORE_DEPTH_GUEST) >= grcore_context_guest_depth(context)) {
+    (void)grcore_call_request_drop(stack);
+    *failed = gltang_vm_make_error(exec, GLTANG_ERROR_RECURSION_LIMIT);
+    return false;
+  }
+  GRCORE_CallTarget target = {0};
+  GRCORE_FrameRef record;
+  GRCORE_Result taken = grcore_call_request_peek(stack, &target);
+  if (taken == GRCORE_OK) {
+    callee_and_args[0] = target.callee;
+    *argc = target.arg_count;
+    taken = grcore_call_request_take(stack, step, &callee_and_args[1], GLTANG_GUEST_CALL_ARGS_MAX, &record);
+  }
+  if (taken != GRCORE_OK) {
+    gltang_vm_request_drop(exec);
+    // As a callee's frame that cannot be pushed: the memory budget's refusal goes through its poll.
+    *failed = taken == GRCORE_ERR_LIMIT && GLTANG_NATIVE_POLL(exec, CALL_REFUSED, 0) != GLTANG_ST_OK ? GLTANG_V_UNWIND : exec->roots[GLTANG_ROOT_OOM];
+    return false;
+  }
+  return true;
+}
+
+bool gltang_vm_request_suspend(GLTANG_Execution * exec, uint32_t step, GLTANG_Value * failed) {
+  // The frame waits inside this step until the value is delivered (and the record takes its identity).
+  const bool waiting = gltang_vm_callback_wait(exec, step);
+  size_t argc = 0;
+  // Straight into the roots the interpreter starts the callee from: nothing to copy, and no GC point after.
+  if (!gltang_vm_request_take(exec, step, exec->callee, &argc, failed)) {
+    if (waiting) {
+      gltang_vm_callback_unmark(exec);
     }
-    if (r == GRHEAP_OK) {
-      record->type = type;
+    return false;
+  }
+  exec->callee_count = (uint32_t)argc + 1u;
+  ++exec->handles->suspensions;
+  exec->request_made = true;
+  return true;
+}
+
+bool gltang_vm_request_call_nested(GLTANG_Execution * exec, uint32_t step, GLTANG_Value * value) {
+  GRCORE_Stack * stack = grcore_context_stack(exec->context);
+  const bool waiting = gltang_vm_callback_wait(exec, step);
+  GLTANG_Value callee_and_args[GLTANG_CHAIN_OPERANDS_MAX];
+  size_t argc = 0;
+  if (!gltang_vm_request_take(exec, step, callee_and_args, &argc, value)) {
+    if (waiting) {
+      gltang_vm_callback_unmark(exec);
     }
-    return r;
+    return false;
   }
-  if (owner != PENDING_OWNER_NATIVE) {
-    return GRHEAP_ERR_INVALID;
+  const size_t frames = grcore_stack_frame_count(stack);
+  // Copies the arguments before anything can collect, so the unrooted words are enough.
+  GLTANG_Value answer = gltang_vm_call_guest(exec, callee_and_args[0], argc, &callee_and_args[1]);
+  if (answer == GLTANG_V_UNWIND) {
+    // The record goes with the run's unwind, but an activation record under it can only be left without it.
+    if (grcore_stack_frame_count(stack) == frames && gltang_vm_frame_is_record(stack, grcore_stack_top(stack))) {
+      grcore_stack_pop(stack);
+    }
+    *value = answer;
+    return false;
   }
-  const GLTANG_LibraryMember * member = NULL;
-  uint64_t table = 0;
-  r = gltang_vm_image_get_member(exec, reader, &member);
-  if (r == GRHEAP_OK) {
-    r = grheap_image_reader_read(reader, &table, sizeof table);
-  }
-  if (r == GRHEAP_OK && (!(member->native_flags & GLTANG_NATIVE_FLAG_RESUMABLE) || record->op != GLTANG_TYPE_OP_COUNT ||
-                         gltang_continuations_hash(0, member->continuations, member->continuation_count) != table ||
-                         record->continuation >= member->continuation_count)) {
-    r = GRHEAP_ERR_INVALID;
-  }
-  if (r == GRHEAP_OK) {
-    record->member = member;
-  }
-  return r;
+  bool chained;
+  gltang_vm_continuation_deliver(exec, answer, &chained);
+  return true;
 }
 
-static inline GLTANG_PendingObject * record_of(GLTANG_Value v) {
-  return (GLTANG_PendingObject *)gltang_object(v);
-}
-
-size_t gltang_vm_pending_depth(const GLTANG_Execution * exec) {
-  return exec->pending_top ? record_of(exec->pending_top)->depth : 0;
-}
-
-GLTANG_Value gltang_vm_pending_push(GLTANG_Execution * exec, const GLTANG_PendingSpec * spec) {
-  const size_t slots = GLTANG_PENDING_ARGS + spec->argc + spec->operand_count;
-  void * object = NULL;
-  GLTANG_Status st = GLTANG_ST_OOM;
-  if (exec->test_fail_pending_at == 0 || ++exec->test_pending_made != exec->test_fail_pending_at) {
-    // (Else the tests' seam, gltang_vm_test_fail_pending_at: this record is refused as exhausted memory refuses one.)
-    st = gltang_vm_alloc(exec, &gltang_type_pending, sizeof(GLTANG_PendingObject) + slots * sizeof(GLTANG_Value), &object);
+void gltang_vm_continuation_deliver(GLTANG_Execution * exec, GLTANG_Value result, bool * chained) {
+  GRCORE_Stack * stack = grcore_context_stack(exec->context);
+  GRCORE_Continuation read;
+  uint64_t values[GLTANG_SAVED_FIXED + GLTANG_CHAIN_OPERANDS_MAX];
+  *chained = false;
+  memset(&exec->resume, 0, sizeof(exec->resume));
+  // Delivers, reads and pops the record on top. What was copied out are roots from `resume_active` on
+  // (execution.c), with no GC point between.
+  if (grcore_continuation_finish(stack, GRCORE_CALLEE_RETURNED, result, &read, values,
+          GLTANG_SAVED_FIXED + GLTANG_CHAIN_OPERANDS_MAX, NULL) != GRCORE_OK) {
+    return;  // not reached: a value is delivered to a record on top, once
   }
-  if (st != GLTANG_ST_OK) {
-    return gltang_vm_failure_value(exec, st);
+  GLTANG_Resumption * resume = &exec->resume;
+  *chained = (read.callback & GLTANG_CALLBACK_CHAINED) != 0;
+  resume->op = (uint8_t)(read.callback & GLTANG_CALLBACK_OP_MASK);
+  resume->step = read.step;
+  resume->continuation = (uint32_t)read.continuation;
+  resume->result = read.delivered;
+  // The counts are a restored image's to lie about: read no more than was copied.
+  const size_t count = read.value_count < GLTANG_SAVED_FIXED + GLTANG_CHAIN_OPERANDS_MAX
+    ? read.value_count : GLTANG_SAVED_FIXED + GLTANG_CHAIN_OPERANDS_MAX;
+  if (count >= GLTANG_SAVED_FIXED) {
+    resume->state = values[GLTANG_SAVED_STATE];
+    resume->owner = values[GLTANG_SAVED_OWNER];
+    exec->deliver_frame = (size_t)gltang_v_small_int(values[GLTANG_SAVED_DELIVER]);
+    resume->operand_count = (uint32_t)(count - GLTANG_SAVED_FIXED);
+    memcpy(resume->operands, &values[GLTANG_SAVED_FIXED], (count - GLTANG_SAVED_FIXED) * sizeof(uint64_t));
   }
-  GLTANG_PendingObject * record = object;
-  record->kind = GLTANG_OBJ_PENDING;
-  record->slot_count = (uint16_t)slots;
-  record->flags = spec->chained ? GLTANG_PENDING_FLAG_CHAINED : 0u;
-  record->op = (uint8_t)spec->op;
-  record->step = (uint16_t)spec->step;
-  record->request_argc = (uint16_t)spec->argc;
-  record->continuation = spec->continuation;
-  record->operand_count = (uint32_t)spec->operand_count;
-  record->type = spec->type;
-  record->member = spec->member;
-  record->callee_frame = 0;
-  record->frame = grcore_stack_top(grcore_context_stack(exec->context)).offset;
-  // The previous record is read after the allocation: the execution holds it, and a collection
-  // rewrote that.
-  record->depth = exec->pending_top ? record_of(exec->pending_top)->depth + 1u : 1u;
-  GRHEAP_Heap * heap = exec->heap;
-  // The values are read after the allocation: from the temporaries, which a collection updated, or from memory it
-  // does not move.
-  const GLTANG_Value state = spec->in_temps ? gltang_vm_temp_at(exec, spec->temp_base) : spec->state;
-  const GLTANG_Value callee = spec->in_temps ? gltang_vm_temp_at(exec, spec->temp_base + 1u) : spec->callee;
-  (void)grheap_store_word(heap, record, &record->slots[GLTANG_PENDING_STATE], state);
-  (void)grheap_store_word(heap, record, &record->slots[GLTANG_PENDING_PREVIOUS], exec->pending_top);
-  (void)grheap_store_word(heap, record, &record->slots[GLTANG_PENDING_CALLEE], callee);
-  for (size_t i = 0; i < spec->argc; ++i) {
-    const GLTANG_Value arg = spec->in_temps ? gltang_vm_temp_at(exec, spec->temp_base + 2u + i) : spec->args[i];
-    (void)grheap_store_word(heap, record, &record->slots[GLTANG_PENDING_ARGS + i], arg);
+  else {
+    exec->deliver_frame = 0;
   }
-  for (size_t i = 0; i < spec->operand_count; ++i) {
-    (void)grheap_store_word(heap, record, &record->slots[GLTANG_PENDING_ARGS + spec->argc + i], spec->operands[i]);
-  }
-  exec->pending_top = gltang_value_of(record);
-  // A new record ends any delivery: the record delivered was let go before its continuation could ask again.
-  exec->resume_active = false;
-  return exec->pending_top;
-}
-
-void gltang_vm_pending_pop(GLTANG_Execution * exec) {
-  if (!exec->pending_top) {
-    return;
-  }
-  const GLTANG_PendingObject * record = record_of(exec->pending_top);
-  GLTANG_Value previous = record->slots[GLTANG_PENDING_PREVIOUS];
-  exec->pending_top = previous;
-  exec->deliver_frame = previous ? record_of(previous)->callee_frame : 0;
-}
-
-void gltang_vm_pending_unconsumed(GLTANG_Execution * exec) {
-  // The value was delivered (resume_active) and no continuation took it: nothing is left to continue.
-  gltang_vm_pending_pop(exec);
-  exec->resume_active = false;
-}
-
-void gltang_vm_pending_drop_to(GLTANG_Execution * exec, size_t depth) {
-  while (exec->pending_top && record_of(exec->pending_top)->depth > depth) {
-    gltang_vm_pending_pop(exec);
-  }
-  exec->resume_active = false;
-  exec->request_made = false;
-}
-
-void gltang_vm_pending_set_callee_frame(GLTANG_Execution * exec, size_t offset) {
-  record_of(exec->pending_top)->callee_frame = offset;
-  exec->deliver_frame = offset;
-}
-
-void gltang_vm_pending_deliver(GLTANG_Execution * exec, GLTANG_Value result) {
-  GLTANG_PendingObject * record = record_of(exec->pending_top);
-  (void)grheap_store_word(exec->heap, record, &record->slots[GLTANG_PENDING_RESULT], result);
   exec->resume_active = true;
 }
 
+void gltang_vm_continuation_unconsumed(GLTANG_Execution * exec) {
+  // The value was delivered (resume_active) and no continuation took it: nothing is left to
+  // continue, and the frame leaves the continuation core's resume entered it in.
+  exec->resume_active = false;
+  gltang_vm_callback_unmark(exec);
+}
+
+void gltang_vm_continuation_reset(GLTANG_Execution * exec) {
+  exec->resume_active = false;
+  exec->request_made = false;
+  exec->callee_count = 0;
+  gltang_vm_request_drop(exec);
+}
+
+size_t gltang_vm_continuation_callee_frame(const GLTANG_Execution * exec) {
+  const GRCORE_Stack * stack = grcore_context_stack(exec->context);
+  size_t above = 0;
+  for (GRCORE_FrameRef frame = grcore_stack_top(stack); frame.offset; frame = grcore_stack_caller(stack, frame)) {
+    if (gltang_vm_frame_is_record(stack, frame)) {
+      return above;
+    }
+    above = frame.offset;
+  }
+  return 0;
+}
+
 /*
- * For the tests only: how many records are open, and how many requests were run nested and suspended.
+ * For the tests only: how many records are on the guest stack, and how many requests were run nested and suspended.
  * Declared in vm/test_hooks.h.
  */
 uint64_t gltang_vm_test_pending_depth(const GLTANG_Execution * execution) {
-  return execution ? gltang_vm_pending_depth(execution) : 0;
+  if (!execution) {
+    return 0;
+  }
+  const GRCORE_Stack * stack = grcore_context_stack(execution->context);
+  uint64_t count = 0;
+  for (GRCORE_FrameRef frame = grcore_stack_top(stack); frame.offset; frame = grcore_stack_caller(stack, frame)) {
+    count += gltang_vm_frame_is_record(stack, frame);
+  }
+  return count;
 }
 
 void gltang_vm_test_fail_pending_at(GLTANG_Execution * execution, uint32_t at) {

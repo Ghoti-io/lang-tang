@@ -639,40 +639,36 @@ static bool integer_argument(GLTANG_Value v) {
 /**
  * The words a resumable native's frame keeps after the arguments, covered by the record's
  * conservative segment as the operation brackets' are (custom.c): a continuation's state and
- * result come in through the first two, and a request goes out through the rest.
+ * result come in through them.
  */
 #define N_STATE 0u
 #define N_RESULT 1u
-#define N_CALLEE 2u
-#define N_ARGS 3u
-#define N_NEXT_STATE (N_ARGS + GLTANG_GUEST_CALL_ARGS_MAX)
-#define N_EXTRA (N_NEXT_STATE + 1u)
+#define N_EXTRA (N_RESULT + 1u)
 
 /**
  * The value of a resumable native, once its activation record is open (AD-23): a host function that may ask the
  * interpreter to call guest code, through gltang_call_guest, and to be called again with the result. `extra` is its
- * frame past the arguments. A request made at an instruction (or by the call a pending record waits for) becomes a
- * pending record and the result is GLTANG_V_UNWIND with `request_made` set; made anywhere else it is run nested
+ * frame past the arguments. A request made at an instruction (or by the call a record waits for) is taken,
+ * which leaves a continuation record, and the result is GLTANG_V_UNWIND with `request_made` set; made anywhere else it is run nested
  * here. This is the cold twin of run_native, which every other native takes and which knows none of it.
  */
-static GLTANG_Value run_resumable_native(GLTANG_Execution * exec, GLTANG_Value callee, size_t argc, const GLTANG_Value * args, GLTANG_Value * extra) {
+static GLTANG_Value run_resumable_native(GLTANG_Execution * exec, GLTANG_Value callee, size_t argc, const GLTANG_Value * args, GLTANG_Value * extra, bool * suspend) {
   const GLTANG_NativeObject * native = gltang_object(callee);
   const GLTANG_LibraryMember * member = native->member;
   bool continuing = false;
   uint32_t continuation_index = 0;
   if (exec->resume_active) {
-    // The call is run again to continue from the pending record: this native's, or a bug.
-    const GLTANG_PendingObject * record = gltang_object(exec->pending_top);
-    if (!extra || record->member != member || record->type) {
-      gltang_vm_pending_pop(exec);
-      exec->resume_active = false;
+    // The call is run again to continue from the record: this native's, or a bug.
+    const GLTANG_Resumption * resume = &exec->resume;
+    if (!extra || resume->op != (uint8_t)GLTANG_TYPE_OP_COUNT || !gltang_v_is_kind(resume->owner, GLTANG_OBJ_NATIVE)
+        || ((const GLTANG_NativeObject *)gltang_object(resume->owner))->member != member || resume->continuation >= member->continuation_count) {
+      gltang_vm_continuation_unconsumed(exec);
       return gltang_vm_make_error(exec, GLTANG_ERROR_HOST_FAILED);
     }
     continuing = true;
-    continuation_index = record->continuation;
-    extra[N_STATE] = record->slots[GLTANG_PENDING_STATE];
-    extra[N_RESULT] = record->slots[GLTANG_PENDING_RESULT];
-    gltang_vm_pending_pop(exec);
+    continuation_index = resume->continuation;
+    extra[N_STATE] = resume->state;
+    extra[N_RESULT] = resume->result;
     exec->resume_active = false;
     // A continuation is a native call: charged as the call was.
     exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_CALL];
@@ -687,13 +683,14 @@ static GLTANG_Value run_resumable_native(GLTANG_Execution * exec, GLTANG_Value c
     call.resume_state = native->bound;
     call.owner = member;
     call.owner_kind = 2;
+    call.self = callee;
     // A native that re-entered guest code may have called another native: the outer
     // one is still running when the inner returns, so the flag goes back as it was.
     const bool outer_in_host = exec->in_host;
     exec->in_host = true;
     bool worked;
     GLTANG_OpStatus status = GLTANG_OP_OK;
-    const bool own = gltang_vm_callback_enter(exec, 0);
+    const bool own = continuing ? gltang_vm_callback_resumed(exec, 0) : gltang_vm_callback_enter(exec, 0);
     if (continuing) {
       GLTANG_Handle h_state;
       GLTANG_Handle h_result;
@@ -710,13 +707,13 @@ static GLTANG_Value run_resumable_native(GLTANG_Execution * exec, GLTANG_Value c
     }
     gltang_vm_callback_leave(exec, own);
     exec->in_host = outer_in_host;
-    GLTANG_HandleState * hs = exec->handles;
-    const bool requested = hs && hs->request.made;
     const bool wants = continuing ? status == GLTANG_OP_PENDING : worked;
-    const bool asked = requested && wants && !call.guest_refused && !call.scope_unwind && !call.scope_oom && call.set != GLTANG_CALL_ERROR;
-    if (requested && !asked) {
+    const bool asked = call.requested && wants && !call.guest_refused && !call.scope_unwind && !call.scope_oom && call.set != GLTANG_CALL_ERROR;
+    if (call.requested && !asked) {
       // A request followed by anything else is a failure, and runs nothing.
-      hs->request.made = false;
+      if (call.request_standing) {
+        gltang_vm_request_drop(exec);
+      }
       worked = false;
     }
     if (!asked) {
@@ -725,60 +722,36 @@ static GLTANG_Value run_resumable_native(GLTANG_Execution * exec, GLTANG_Value c
       exec->native_status = call.test_status;
       return result;
     }
-    // A guest call was asked for: copy it out of the handles into words the collector does not
-    // move, and close the callback (its scope, handles and text pointers go; its record is left by
-    // the caller of this function, before the interpreter starts the callee).
-    const GLTANG_GuestRequest * request = &hs->request;
-    extra[N_CALLEE] = request->callee;
-    for (uint32_t i = 0; i < request->argc; ++i) {
-      extra[N_ARGS + i] = request->args[i];
-    }
-    extra[N_NEXT_STATE] = request->state;
-    const uint32_t request_argc = request->argc;
-    const uint32_t request_index = request->continuation;
-    hs->request.made = false;
+    // A guest call was asked for: close the callback (its scope, handles and text pointers go).
     gltang_vm_call_abandon(&call);
     exec->native_status = GLTANG_NATIVE_STATUS_OK;
-    if (exec->suspend_mode != 0) {
-      const bool chained = exec->suspend_mode == 2u;
-      GLTANG_PendingSpec spec = {
-        .type = NULL, .member = member, .op = GLTANG_TYPE_OP_COUNT, .step = 0, .continuation = request_index,
-        .chained = chained, .state = extra[N_NEXT_STATE], .callee = extra[N_CALLEE],
-        .args = &extra[N_ARGS], .argc = request_argc,
-        // The callee then its arguments are contiguous in the frame the caller copied them to.
-        .operands = chained ? args - 1 : NULL, .operand_count = chained ? argc + 1u : 0u,
-      };
-      GLTANG_Value record = gltang_vm_pending_push(exec, &spec);
-      if (record == GLTANG_V_UNWIND || record == exec->roots[GLTANG_ROOT_OOM]) {
-        return record;
+    const bool suspends = exec->suspend_mode != 0;
+    GRCORE_CallTarget target = {0};
+    if (!call.request_standing || grcore_call_request_peek(grcore_context_stack(exec->context), &target) != GRCORE_OK
+        || (!suspends && !gltang_v_is_function(target.callee))) {
+      gltang_vm_request_drop(exec);
+      if (!suspends) {
+        ++exec->handles->nested_requests;
       }
-      (void)gltang_vm_callback_wait(exec, 0);
-      ++hs->suspensions;
-      exec->request_made = true;
-      return GLTANG_V_UNWIND;
-    }
-    // Nothing to run again (compiled code called this native): the call is nested, and the
-    // continuation is called in a scope of its own, in the same record.
-    ++hs->nested_requests;
-    if (!gltang_v_is_function(extra[N_CALLEE])) {
       return gltang_vm_make_error(exec, GLTANG_ERROR_HOST_FAILED);
     }
-    GLTANG_Value nested_args[GLTANG_GUEST_CALL_ARGS_MAX];
-    for (uint32_t i = 0; i < request_argc; ++i) {
-      nested_args[i] = extra[N_ARGS + i];
+    if (suspends) {
+      // The activation record is left first (call_resumable_native), then the request is taken.
+      *suspend = true;
+      return GLTANG_V_UNWIND;
     }
-    const bool waiting = gltang_vm_callback_wait(exec, 0);
-    GLTANG_Value answer = gltang_vm_call_guest(exec, extra[N_CALLEE], request_argc, nested_args);
-    if (waiting) {
-      gltang_vm_callback_unmark(exec);
-    }
-    if (answer == GLTANG_V_UNWIND) {
+    // Nothing to run again (compiled code called this native): the call is nested above the record, and the
+    // continuation is called in a scope of its own, in the same activation record.
+    ++exec->handles->nested_requests;
+    GLTANG_Value answer;
+    if (!gltang_vm_request_call_nested(exec, 0, &answer)) {
       return answer;
     }
-    extra[N_STATE] = extra[N_NEXT_STATE];
-    extra[N_RESULT] = answer;
+    extra[N_STATE] = exec->resume.state;
+    extra[N_RESULT] = exec->resume.result;
+    continuation_index = exec->resume.continuation;
+    exec->resume_active = false;
     continuing = true;
-    continuation_index = request_index;
     exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_CALL];
   }
 }
@@ -864,7 +837,7 @@ GLTANG_Value gltang_vm_native_refused_value(GLTANG_Execution * exec, GRCORE_Resu
  * gltang_vm_call_native for a native that is marked resumable (its object says so in one bit, which the common
  * entry tests): the same wrapper, with the words of a request after the arguments in the record's segment (heap
  * memory, zeroed, so they are defined and pinned), and the mark that tells run_resumable_native whether a request
- * becomes a pending record. A resumable native the interpreter calls (not one compiled code calls, nor the call a
+ * is suspended. A resumable native the interpreter calls (not one compiled code calls, nor the call a
  * record waits for, which is already marked) is called at an instruction.
  */
 static GLTANG_Value __attribute__((noinline)) call_resumable_native(GLTANG_Execution * exec, GLTANG_Value callee, size_t argc, const GLTANG_Value * args, bool compiled) {
@@ -872,7 +845,7 @@ static GLTANG_Value __attribute__((noinline)) call_resumable_native(GLTANG_Execu
   GLTANG_Value * held = gcu_calloc(held_count, sizeof(GLTANG_Value));
   if (!held) {
     if (exec->resume_active) {
-      gltang_vm_pending_unconsumed(exec);  // as at the end, below
+      gltang_vm_continuation_unconsumed(exec);  // as at the end, below
     }
     return exec->roots[GLTANG_ROOT_OOM];
   }
@@ -906,18 +879,22 @@ static GLTANG_Value __attribute__((noinline)) call_resumable_native(GLTANG_Execu
     if (!compiled && outer_mode == 0) {
       exec->suspend_mode = 1;
     }
-    result = run_resumable_native(exec, held[0], argc, &held[1], &held[1u + argc]);
+    bool suspend = false;
+    result = run_resumable_native(exec, held[0], argc, &held[1], &held[1u + argc], &suspend);
     exec->suspend_mode = outer_mode;
     (void)grcore_activation_leave(stack, record);
+    if (suspend && gltang_vm_request_suspend(exec, 0, &result)) {
+      result = GLTANG_V_UNWIND;
+    }
   }
 #ifdef GLTANG_WITH_JIT
   gltang_jit_return_depth(exec, lent);
 #endif
   gcu_free(held);
   if (__builtin_expect(exec->resume_active, 0)) {
-    // Run again to continue from a pending record and refused before run_resumable_native took it (the copy or the
-    // record could not be made): the record goes, with the refusal as the call's value.
-    gltang_vm_pending_unconsumed(exec);
+    // Run again to continue from a record and refused before run_resumable_native took the values (the copy or the
+    // activation record could not be made): they go, with the refusal as the call's value.
+    gltang_vm_continuation_unconsumed(exec);
   }
   return result;
 }

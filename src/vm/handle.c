@@ -709,6 +709,7 @@ static GLTANG_Result make_native(GLTANG_NativeCall * call, GLTANG_NativeFn funct
   if (copy) {
     member->continuations = copy;
     member->continuation_count = table_count;
+    member->continuations_hash = gltang_continuations_hash(0, copy, table_count);
     member->native_flags |= GLTANG_NATIVE_FLAG_RESUMABLE;
   }
   // The bound value waits on the temporaries across the allocation, which the
@@ -1044,9 +1045,7 @@ GLTANG_Result gltang_call_guest(GLTANG_NativeCall * call, GLTANG_Handle callee, 
   if (!call) {
     return GLTANG_ERR_INVALID;
   }
-  GLTANG_HandleState * hs = call->exec->handles;
-  GLTANG_GuestRequest request;
-  memset(&request, 0, sizeof(request));
+  GLTANG_Execution * exec = call->exec;
   // May this callback ask, and of how many entries? A resumable native (`member`), or an operation of a type that
   // lists it in `resumable_ops`; anything else is opaque.
   size_t entries = 0;
@@ -1056,19 +1055,35 @@ GLTANG_Result gltang_call_guest(GLTANG_NativeCall * call, GLTANG_Handle callee, 
   else if (call->owner && ((((const GLTANG_Type *)call->owner)->resumable >> call->op) & 1u)) {
     entries = ((const GLTANG_Type *)call->owner)->continuation_count;
   }
-  bool ok = hs && entries != 0 && !hs->request.made && continuation < entries && argc <= GLTANG_GUEST_CALL_ARGS_MAX && (argc == 0 || args);
+  bool ok = exec->handles && entries != 0 && !call->request_standing && continuation < entries && argc <= GLTANG_GUEST_CALL_ARGS_MAX && (argc == 0 || args);
+  GLTANG_Value target = GLTANG_V_NULL;
+  GLTANG_Value values[GLTANG_GUEST_CALL_ARGS_MAX];
+  GLTANG_Value kept = GLTANG_V_NULL;
   if (ok) {
-    request.callee = gltang_vm_handle_value(call, callee, &ok);
-    ok = ok && callable_value(request.callee);
+    target = gltang_vm_handle_value(call, callee, &ok);
+    ok = ok && callable_value(target);
   }
   for (size_t i = 0; ok && i < argc; ++i) {
-    request.args[i] = gltang_vm_handle_value(call, args[i], &ok);
+    values[i] = gltang_vm_handle_value(call, args[i], &ok);
   }
-  if (ok) {
-    // A null handle (all zero) names no state; any other must be valid in this call.
-    request.state = GLTANG_V_NULL;
-    if (state.scope || state.index) {
-      request.state = gltang_vm_handle_value(call, state, &ok);
+  // A null handle (all zero) names no state; any other must be valid in this call.
+  if (ok && (state.scope || state.index)) {
+    kept = gltang_vm_handle_value(call, state, &ok);
+  }
+  // The request is core's from here to the take (a/call_request.h), which roots and moves its words.
+  // Outside a run there is no frame to make a call from: the callback's bracket answers that.
+  if (ok && exec->state == GLTANG_EXECUTION_RUNNING) {
+    GRCORE_Result made = gltang_vm_request_make(call, target, values, argc, continuation, kept);
+    if (made == GRCORE_ERR_INVALID) {
+      ok = false;  // another callback's request stands: one at a time
+    }
+    else if (made != GRCORE_OK) {
+      call->scope_oom = true;
+      call->requested = true;
+      return GLTANG_ERR_OOM;
+    }
+    else {
+      call->request_standing = true;
     }
   }
   if (!ok) {
@@ -1079,10 +1094,6 @@ GLTANG_Result gltang_call_guest(GLTANG_NativeCall * call, GLTANG_Handle callee, 
     call->requested = true;
     return GLTANG_ERR_INVALID;
   }
-  request.made = true;
-  request.continuation = continuation;
-  request.argc = (uint32_t)argc;
-  hs->request = request;
   call->requested = true;
   return GLTANG_OK;
 }
@@ -1305,17 +1316,6 @@ void gltang_vm_handles_enumerate(GLTANG_Execution * exec, const GRCORE_RootVisit
   }
   for (size_t i = 0; i < hs->persistent_used; ++i) {
     visitor->slot(visitor->user, &hs->persistent[i]);
-  }
-  if (hs->request.made) {
-    // A request, from gltang_call_guest to the callback's return. A callback should do nothing in between, but one
-    // that allocates (or pops the handle frame the values were in) must not see the call it asked for collected or
-    // moved: the request holds them, and the collector keeps it up to date.
-    GLTANG_GuestRequest * request = &hs->request;
-    visitor->slot(visitor->user, &request->state);
-    visitor->slot(visitor->user, &request->callee);
-    for (uint32_t i = 0; i < request->argc; ++i) {
-      visitor->slot(visitor->user, &request->args[i]);
-    }
   }
 }
 

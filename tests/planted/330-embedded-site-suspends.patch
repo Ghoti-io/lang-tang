@@ -1,15 +1,15 @@
-# 330 a request from a site inside a C loop makes a pending record
+# 330 a request from a site inside a C loop suspends
 # defect: a C frame would be live across the pause: the nested route is never taken
 # caught by: the embedded-site tests (the nested statistic) (testCustom_reentry)
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -362,7 +362,7 @@
-       *oc->extra->errored = true;
-     }
-   }
--  else if (exec->suspend_mode != 0) {
-+  else if (true) {
-     GLTANG_PendingSpec spec = {
-       .type = oc->type, .member = NULL, .op = oc->op, .step = step, .continuation = request_index,
-       .chained = exec->suspend_mode == 2u, .temp_base = request_base, .in_temps = true, .argc = request_argc,
+@@ -585,7 +585,7 @@
+   gltang_vm_call_abandon(call);
+   *declined = false;
+   GRCORE_CallTarget target = {0};
+-  const bool suspends = exec->suspend_mode != 0;
++  const bool suspends = true; /* planted: a C loop site suspends */
+   // A site inside a C loop has no instruction to run again: the call is made nested (AD-23), of a Tang function
+   // only and only while the program runs. A host rendering the result of a finished or paused run has no frames
+   // to nest one on.

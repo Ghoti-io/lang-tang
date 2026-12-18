@@ -68,19 +68,19 @@ void gltang_vm_set_native_switches_unchecked(GLTANG_Execution * execution, bool 
 /** Turns compiled code's inline cache of operations on host-defined values off (story 10); a no-op without the JIT. */
 void gltang_vm_set_jit_ic_off_unchecked(GLTANG_Execution * execution, bool off);
 
-/** How many guest calls host callbacks asked for are open (pending records) in the execution. */
+/** How many guest calls host callbacks asked for are open (continuation records) in the execution. */
 uint64_t gltang_vm_test_pending_depth(const GLTANG_Execution * execution);
 
-/** Requests that were run as a nested activation (a site inside a C loop), and requests that suspended (a pending record). */
+/** Requests that were run as a nested activation (a site inside a C loop), and requests that suspended (a continuation record). */
 void gltang_vm_test_request_counts(const GLTANG_Execution * execution, uint64_t * nested, uint64_t * suspended);
 
 /** Sets the flag a callback's request leaves for the run loop (the take refuses while it is set). */
 void gltang_vm_test_set_request_made(GLTANG_Execution * execution, bool made);
 
-/** How many times a type's `copy` was called while an instruction ran again to continue a pending record (design.md, "Value types": none). */
+/** How many times a type's `copy` was called while an instruction ran again to continue a continuation record (design.md, "Value types": none). */
 uint64_t gltang_vm_test_replayed_copies(const GLTANG_Execution * execution);
 
-/** The `at`th pending record made from now on (1 for the next; 0 for none) is refused as an exhausted memory would refuse it. */
+/** The `at`th continuation record made from now on (1 for the next; 0 for none) is refused as an exhausted memory would refuse it. */
 void gltang_vm_test_fail_pending_at(GLTANG_Execution * execution, uint32_t at);
 
 /** How many natives the execution has entered through the shared wrapper, from either tier. */

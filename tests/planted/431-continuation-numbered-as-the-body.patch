@@ -1,0 +1,15 @@
+# 431 a continuation's polls are numbered as the body's
+# defect: a continuation is entered as a fresh callback, so its polls carry continuation 0 and cannot be told from the body's of the same step and index
+# caught by: the continuation-number test (testPoll_identity)
+#
+--- a/src/vm/custom.c
++++ b/src/vm/custom.c
+@@ -739,7 +739,7 @@
+     const bool outer_in_host = exec->in_host;
+     exec->in_host = true;
+     // A continuation is already inside its position: core's resume put the frame there (pending.c).
+-    const bool own = continuing ? gltang_vm_callback_resumed(exec, step) : gltang_vm_callback_enter(exec, step);
++    const bool own = gltang_vm_callback_enter(exec, step); /* planted: a continuation is numbered as the body */
+     status = continuing ? run_continuation(&call, oc, stage->index, h_state, h_result) : run_callback(&call, oc, h);
+     gltang_vm_callback_leave(exec, own);
+     exec->in_host = outer_in_host;

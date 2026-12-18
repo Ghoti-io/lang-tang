@@ -4,12 +4,12 @@
 #
 --- a/src/vm/custom.c
 +++ b/src/vm/custom.c
-@@ -327,7 +327,7 @@
+@@ -571,7 +571,7 @@
      *status = GLTANG_OP_ERROR;
      return false;
    }
--  if (*status != GLTANG_OP_PENDING) {
-+  if (*status != GLTANG_OP_PENDING && false) {
-     hs->request.made = false;
-     gltang_call_return_error(call, GLTANG_ERROR_HOST_FAILED);
-     *status = GLTANG_OP_ERROR;
+-  if (*status != GLTANG_OP_PENDING || call->scope_unwind || call->scope_oom || call->set == GLTANG_CALL_ERROR) {
++  if ((*status != GLTANG_OP_PENDING && false) || call->scope_unwind || call->scope_oom || call->set == GLTANG_CALL_ERROR) {
+     if (call->request_standing) {
+       gltang_vm_request_drop(exec);
+     }

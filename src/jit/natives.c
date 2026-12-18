@@ -194,7 +194,7 @@ static GRJIT_NativeResult finished(const GLTANG_Execution * exec, GLTANG_Value v
 
 /**
  * The end of an operation run with the interpreter's suspend mode for it (`suspend_mode` 1: a host
- * callback's request for a guest call becomes a pending record of this instruction), as the
+ * callback's request for a guest call becomes a continuation record of this instruction), as the
  * interpreter's SUSPEND_END ends it, and its answer. A request leaves compiled code before the call
  * (GLTANG_JIT_STATUS_REQUEST, runtime-jit's GRJIT_NATIVE_BEFORE): the record is pushed, the operands
  * are where the state before the call names them, and the interpreter starts the request and runs the
@@ -205,7 +205,7 @@ static GRJIT_NativeResult finished(const GLTANG_Execution * exec, GLTANG_Value v
 static GRJIT_NativeResult answered(GLTANG_Execution * exec, GLTANG_Value value) {
   exec->suspend_mode = 0;
   if (__builtin_expect(exec->resume_active, 0)) {
-    gltang_vm_pending_unconsumed(exec);
+    gltang_vm_continuation_unconsumed(exec);
   }
   GRJIT_NativeResult result;
   result.value = value;

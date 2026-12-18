@@ -271,6 +271,7 @@ GLTANG_Result gltang_library_mark_resumable(GLTANG_Library * library, const char
   GLTANG_LibraryMember * member = &library->members[found - library->members];
   member->continuations = block;
   member->continuation_count = continuation_count;
+  member->continuations_hash = gltang_continuations_hash(0, block, continuation_count);
   member->native_flags |= GLTANG_NATIVE_FLAG_RESUMABLE;
   return GLTANG_OK;
 }

@@ -86,7 +86,8 @@ GLTANG_Value gltang_vm_call_guest(GLTANG_Execution * exec, GLTANG_Value function
   // call was, as the interpreter's own calls leave it.
   GRCORE_FrameRef caller = grcore_stack_top(stack);
   const size_t base = grcore_stack_frame_count(stack);
-  if (caller.offset) {
+  // A continuation record on top (a host callback's request run nested) keeps the position it took at its push.
+  if (caller.offset && !gltang_vm_frame_is_record(stack, caller)) {
     const uint64_t * slots = grcore_stack_slots(stack, caller);
     (void)grcore_stack_set_identity(stack, caller, (GRCORE_PollIdentity){slots[GLTANG_F_FUNCTION], exec->current_offset, exec->engine});
   }
@@ -113,7 +114,7 @@ GLTANG_Value gltang_vm_call_guest(GLTANG_Execution * exec, GLTANG_Value function
   GLTANG_Activation * const saved_act = exec->run_base_act;
   const size_t saved_temps = exec->run_base_temps;
   const GRCORE_ActivationRef saved_record = exec->run_base_record;
-  const size_t saved_pending = exec->run_base_pending;
+  const size_t saved_deliver = exec->deliver_frame;
   const uint32_t saved_function = exec->current_function;
   const uint32_t saved_offset = exec->current_offset;
   // An operation of the caller's that stands (a host callback inside it opened this run) stands for
@@ -129,15 +130,14 @@ GLTANG_Value gltang_vm_call_guest(GLTANG_Execution * exec, GLTANG_Value function
   exec->run_base_act = exec->act;
   exec->run_base_temps = exec->temp_count;
   exec->run_base_record = record;
-  // The guest calls host callbacks have asked for that are still open are the callers' own: a
-  // nested run unwinds to this many and no further.
-  exec->run_base_pending = gltang_vm_pending_depth(exec);
+  // Records of the guest calls host callbacks asked for inside this run are its own; the callers'
+  // are below its activation record, and `deliver_frame` is put back to what they had.
   GRCORE_Step step = gltang_vm_run(exec, context);
   exec->run_base_frames = saved_frames;
   exec->run_base_act = saved_act;
   exec->run_base_temps = saved_temps;
   exec->run_base_record = saved_record;
-  exec->run_base_pending = saved_pending;
+  exec->deliver_frame = saved_deliver;
   exec->current_function = saved_function;
   exec->current_offset = saved_offset;
   exec->standing = saved_standing;

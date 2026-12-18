@@ -40,6 +40,8 @@
 
 #include <ghoti.io/lang-tang/macros.h>
 
+#include <string.h>
+
 #include "vm_internal.h"
 #ifdef GLTANG_WITH_JIT
 #include "../jit/jit.h"
@@ -91,14 +93,15 @@ static bool halt_frame(GLTANG_Execution * exec, GRCORE_Stack * stack, uint32_t f
  * that the loop's own code and registers are what they were. Called in two ways, with the caller's frame on top
  * of the stack and its header holding the instruction (`F_PC`) and the operand stack pointer:
  *
- *  - `have_value` false: a callback has just asked (`exec->request_made`, the innermost pending record holds the
- *    request). The callee is started as a CALL would start it: a function or a template gets its frame (and the
- *    call is under way: true), a native or a callable instance is called at once, and anything that cannot be
- *    entered is an error value. A value there is already is delivered, below.
- *  - `have_value` true: `value` is the value of the call the innermost record waits for. If that call is one a
- *    record in the chain made (a native, an instance's `call`), it is run again to call its continuation and its
- *    value goes on to the record below (or it asks again, and the new request is started); else the instruction
- *    that asked is run again from its saved place, finds the record and continues from the step it holds.
+ *  - `have_value` false: a callback has just asked (`exec->request_made`, the continuation record is on top of
+ *    the stack and `exec->callee` holds what it asked for). The callee is started as a CALL would start it: a
+ *    function or a template gets its frame above the record (and the call is under way: true), a native or a
+ *    callable instance is called at once, and anything that cannot be entered is an error value. A value there is
+ *    already is delivered, below.
+ *  - `have_value` true: `value` is the value of the call the record on top waits for. It is delivered to it and the
+ *    record is popped. If that call is one a record below made (a native, an instance's `call`), it is run again to
+ *    call its continuation and its value goes on to that record (or it asks again, and the new request is started);
+ *    else the instruction that asked is run again from its saved place and continues from the step the record held.
  *
  * Returns true when the top frame is ready to run (a callee's frame pushed, or the instruction to be run again:
  * its fuel was charged the first time, so it is taken back here and the loop adds it again), false when the run
@@ -107,7 +110,8 @@ static bool halt_frame(GLTANG_Execution * exec, GRCORE_Stack * stack, uint32_t f
 static bool __attribute__((noinline)) pending_step(GLTANG_Execution * exec, GRCORE_Context * context, GLTANG_Value value, bool have_value) {
   GRCORE_Stack * stack = grcore_context_stack(context);
   for (;;) {
-    GRCORE_FrameRef frame = grcore_stack_top(stack);
+    // The frame whose instruction this is all about: under the records of a chain.
+    GRCORE_FrameRef frame = gltang_vm_guest_top(stack);
     uint64_t * S = grcore_stack_slots(stack, frame);
     const uint64_t fword = S[GLTANG_F_FUNCTION];
     const GLTANG_Program * program = exec->programs[GLTANG_FN_PROGRAM(fword)].program;
@@ -116,9 +120,8 @@ static bool __attribute__((noinline)) pending_step(GLTANG_Execution * exec, GRCO
       // The request is charged as the CALL of its callee is.
       exec->pending_fuel += gltang_opcode_cost_table[GLTANG_OP_CALL];
       grcore_stack_set_identity(stack, frame, (GRCORE_PollIdentity){fword, exec->current_offset, exec->engine});
-      const GLTANG_PendingObject * record = gltang_object(exec->pending_top);
-      const GLTANG_Value callee = record->slots[GLTANG_PENDING_CALLEE];
-      const size_t argc = record->request_argc;
+      const GLTANG_Value callee = exec->callee[0];
+      const size_t argc = exec->callee_count - 1u;
       if (gltang_v_is_function(callee)) {
         const uint64_t target = gltang_v_function_index(callee);
         if (target >= program->function_count) {
@@ -136,24 +139,23 @@ static bool __attribute__((noinline)) pending_step(GLTANG_Execution * exec, GRCO
           GRCORE_Result pushed = grcore_stack_push(stack, exec->engine, cf->frame_slots, &callee_frame);
           if (pushed != GRCORE_OK) {
             if (pushed == GRCORE_ERR_LIMIT && GLTANG_NATIVE_POLL(exec, CALL_REFUSED, 0) != GLTANG_ST_OK) {
-              gltang_vm_pending_pop(exec);
               return false;
             }
             value = exec->roots[GLTANG_ROOT_OOM];
           }
           else {
             (void)grcore_stack_set_guest_function(stack, callee_frame, (uint32_t)target);
-            // The push may have moved the stack and a collection may have moved the record: both are read afresh.
-            record = gltang_object(exec->pending_top);
+            // The push may have moved the stack and collected: the arguments are read afresh.
             uint64_t * callee_slots = grcore_stack_slots(stack, callee_frame);
             for (size_t i = 0; i < argc; ++i) {
-              callee_slots[GLTANG_FRAME_HEADER + i] = record->slots[GLTANG_PENDING_ARGS + i];
+              callee_slots[GLTANG_FRAME_HEADER + i] = exec->callee[1u + i];
             }
             callee_slots[GLTANG_F_FUNCTION] = GLTANG_FN_WORD(GLTANG_FN_PROGRAM(fword), target);
             callee_slots[GLTANG_F_PC] = 0;
             callee_slots[GLTANG_F_SP] = GLTANG_FRAME_HEADER + cf->local_count;
             callee_slots[GLTANG_F_FLAGS] = exec->act->depth;
-            gltang_vm_pending_set_callee_frame(exec, callee_frame.offset);
+            exec->deliver_frame = callee_frame.offset;
+            exec->callee_count = 0;
             return true;
           }
         }
@@ -189,7 +191,6 @@ static bool __attribute__((noinline)) pending_step(GLTANG_Execution * exec, GRCO
             gltang_vm_activation_free(exec, act);
             GRCORE_Result refused = opened != GRCORE_OK ? opened : pushed;
             if (refused == GRCORE_ERR_LIMIT && GLTANG_NATIVE_POLL(exec, CALL_REFUSED, 0) != GLTANG_ST_OK) {
-              gltang_vm_pending_pop(exec);
               return false;
             }
             value = exec->roots[GLTANG_ROOT_OOM];
@@ -205,62 +206,69 @@ static bool __attribute__((noinline)) pending_step(GLTANG_Execution * exec, GRCO
             callee_slots[GLTANG_F_PC] = 0;
             callee_slots[GLTANG_F_SP] = GLTANG_FRAME_HEADER + top->local_count;
             callee_slots[GLTANG_F_FLAGS] = act->depth;
-            gltang_vm_pending_set_callee_frame(exec, callee_frame.offset);
+            exec->deliver_frame = callee_frame.offset;
+            exec->callee_count = 0;
             return true;
           }
         }
       }
-      else if (gltang_v_is_kind(callee, GLTANG_OBJ_NATIVE)) {
-        // The call a record in the chain waits for (mode 2): a resumable native that asks again chains.
+      else if (gltang_v_is_kind(callee, GLTANG_OBJ_NATIVE) || gltang_v_is_custom(callee)) {
+        // The call a record waits for (mode 2): one that asks again chains. Both copy the operands before
+        // their first GC point, and a further request overwrites `exec->callee`, so they are given a copy.
+        GLTANG_Value operands[GLTANG_CHAIN_OPERANDS_MAX];
+        memcpy(operands, exec->callee, (argc + 1u) * sizeof(GLTANG_Value));
+        exec->callee_count = 0;
         exec->suspend_mode = 2;
-        value = gltang_vm_call_native(exec, callee, argc, &record->slots[GLTANG_PENDING_ARGS], false);
-        exec->suspend_mode = 0;
-      }
-      else if (gltang_v_is_custom(callee)) {
-        exec->suspend_mode = 2;
-        value = gltang_vm_custom_call(exec, &record->slots[GLTANG_PENDING_CALLEE], argc);
+        value = gltang_v_is_custom(operands[0])
+          ? gltang_vm_custom_call(exec, operands, argc)
+          : gltang_vm_call_native(exec, operands[0], argc, &operands[1], false);
         exec->suspend_mode = 0;
       }
       else {
         value = gltang_vm_make_error(exec, GLTANG_ERROR_INVALID_FUNCTION_CALL);
       }
+      exec->callee_count = exec->request_made ? exec->callee_count : 0;
       if (value == GLTANG_V_UNWIND) {
         if (exec->request_made) {
-          continue;  // the call asked for another: its record is the innermost, and chains to this one
+          continue;  // the call asked for another: its record is on top, and chains to this one
         }
-        gltang_vm_pending_pop(exec);
         return false;
       }
       have_value = true;
       continue;
     }
-    // Deliver `value` to the innermost record.
-    if (!exec->pending_top) {
+    // Deliver `value` to the record on top.
+    if (!gltang_vm_frame_is_record(stack, grcore_stack_top(stack))) {
       // Not reached: a value is delivered only to a record. Left as a RET leaves it.
       S[S[GLTANG_F_SP]] = value;
       S[GLTANG_F_SP] += 1u;
       return true;
     }
-    GLTANG_PendingObject * record = gltang_object(exec->pending_top);
-    gltang_vm_pending_deliver(exec, value);
-    // The wait is over (gltang_vm_callback_wait); a continuation marks its own polls afresh.
-    (void)grcore_stack_callback_end(stack, frame);
+    bool chained;
+    gltang_vm_continuation_deliver(exec, value, &chained);
     const size_t pc = (size_t)S[GLTANG_F_PC];
     exec->current_function = GLTANG_FN_INDEX(fword);
     exec->current_offset = (uint32_t)pc;
-    if (record->flags & GLTANG_PENDING_FLAG_CHAINED) {
-      const size_t operands = GLTANG_PENDING_ARGS + record->request_argc;
+    if (chained) {
+      // The call is run again from a copy: it consumes `exec->resume`, which a further delivery overwrites.
+      GLTANG_Value operands[GLTANG_CHAIN_OPERANDS_MAX];
+      const size_t count = exec->resume.operand_count;
+      const bool is_type = exec->resume.op != (uint8_t)GLTANG_TYPE_OP_COUNT;
+      memcpy(operands, exec->resume.operands, count * sizeof(GLTANG_Value));
       exec->suspend_mode = 2;
-      if (record->type) {
-        value = gltang_vm_custom_call(exec, &record->slots[operands], record->operand_count - 1u);
+      if (count == 0) {
+        value = gltang_vm_make_error(exec, GLTANG_ERROR_HOST_FAILED);  // not reached: only a restored image could say so
+      }
+      else if (is_type) {
+        value = gltang_vm_custom_call(exec, operands, count - 1u);
       }
       else {
-        value = gltang_vm_call_native(exec, record->slots[operands], record->operand_count - 1u, &record->slots[operands + 1u], false);
+        value = gltang_vm_call_native(exec, operands[0], count - 1u, &operands[1], false);
       }
       exec->suspend_mode = 0;
       if (__builtin_expect(exec->resume_active, 0)) {
-        // Answered before its continuation was reached (SUSPEND_END in the loop says when): the record goes.
-        gltang_vm_pending_unconsumed(exec);
+        // Answered before its continuation was reached (SUSPEND_END in the loop says when): the values go.
+        gltang_vm_continuation_unconsumed(exec);
       }
       if (value == GLTANG_V_UNWIND) {
         if (exec->request_made) {
@@ -280,7 +288,7 @@ static bool __attribute__((noinline)) pending_step(GLTANG_Execution * exec, GRCO
 /** The request of the instruction that just returned from a host callback: its place is saved in its frame, and the callee started (pending_step). */
 static bool __attribute__((noinline)) pending_start(GLTANG_Execution * exec, GRCORE_Context * context, size_t sp) {
   GRCORE_Stack * stack = grcore_context_stack(context);
-  uint64_t * S = grcore_stack_slots(stack, grcore_stack_top(stack));
+  uint64_t * S = grcore_stack_slots(stack, gltang_vm_guest_top(stack));
   S[GLTANG_F_PC] = exec->current_offset;
   S[GLTANG_F_SP] = sp;
   return pending_step(exec, context, GLTANG_V_NULL, false);
@@ -392,15 +400,15 @@ GRCORE_Step gltang_vm_run(GLTANG_Execution * exec, GRCORE_Context * context) {
     } \
   } while (0)
 // The end of an operation an instruction ran with `suspend_mode` 1 (a site that suspends). When the instruction was
-// run again to continue from a pending record and the operation answered before it reached the record's step (a rule
+// run again to continue from a record and the operation answered before it reached the record's step (a rule
 // of its own answers first: an instance the callee marked as an error is false to `as bool`, an error operand is the
 // value of `+`), the record still holds a value it was given and will never be asked for: it is let go here
-// (gltang_vm_pending_unconsumed), the one place, so that no early answer of any operation can leave it on the chain.
+// (gltang_vm_continuation_unconsumed), the one place, so that no early answer of any operation can leave a delivery open.
 #define SUSPEND_END() \
   do { \
     exec->suspend_mode = 0; \
     if (__builtin_expect(exec->resume_active, 0)) { \
-      gltang_vm_pending_unconsumed(exec); \
+      gltang_vm_continuation_unconsumed(exec); \
     } \
   } while (0)
 
@@ -426,8 +434,8 @@ resume_loop:
           if (halt_frame(exec, stack, fidx, halt_at, &halt_text)) {
             return GRCORE_STEP_FINISHED;
           }
+          // Not loaded yet: when the value is delivered, what is on top is the record that waits for it.
           frame = grcore_stack_top(stack);
-          LOAD_FRAME();
           if (halt_text == GLTANG_V_UNWIND) {
             goto unwound;
           }
@@ -441,6 +449,7 @@ resume_loop:
             break;
           }
         }
+        LOAD_FRAME();
         PUSH(halt_text);
         break;
 
@@ -495,7 +504,6 @@ resume_loop:
                   return GRCORE_STEP_FINISHED;
                 }
                 frame = grcore_stack_top(stack);
-                LOAD_FRAME();
                 if (delivers) {
                   if (!pending_step(exec, context, returned, true)) {
                     goto unwound;
@@ -504,6 +512,7 @@ resume_loop:
                   LOAD_FRAME();
                   break;
                 }
+                LOAD_FRAME();
               }
               PUSH(returned);
               break;
@@ -522,7 +531,7 @@ resume_loop:
               // interpreter's own operation leaves at `unwound_or_request`. The request is started
               // as there (pending_start, with the frame's own place), and the operation runs again
               // when its value is delivered.
-              frame = grcore_stack_top(stack);
+              frame = gltang_vm_guest_top(stack);
               LOAD_FRAME();
               exec->current_function = fidx;
               exec->current_offset = (uint32_t)pc;
@@ -1194,7 +1203,6 @@ resume_loop:
           return GRCORE_STEP_FINISHED;
         }
         frame = grcore_stack_top(stack);
-        LOAD_FRAME();
         if (delivers) {
           if (!pending_step(exec, context, v, true)) {
             goto unwound;
@@ -1203,6 +1211,7 @@ resume_loop:
           LOAD_FRAME();
           break;
         }
+        LOAD_FRAME();
         PUSH(v);
         break;
       }
@@ -1352,7 +1361,7 @@ resume_loop:
 unwound_or_request:
   // Reached from the instructions that can reach a host callback's operation, and no others.
   if (exec->request_made) {
-    // Not an unwind: a host callback asked for a guest call, and a pending record holds the rest. The instruction
+    // Not an unwind: a host callback asked for a guest call, and a continuation record holds the rest. The instruction
     // stands where it was, and the callee is started (or its value delivered at once) out of line.
     if (pending_start(exec, context, sp)) {
       frame = grcore_stack_top(stack);
@@ -1375,19 +1384,11 @@ unwound:
     gltang_vm_error_scope_limit(exec, stopped);
     size_t popped = 0;
     if (grcore_budget_scope_unwind(stack, (GRCORE_BudgetScope){stopped->scope_id}, &popped) == GRCORE_OK) {
-      // A host callback's call whose instruction ran in the frames just gone is over with them (every record
-      // of a chain names the frame of the instruction it continues, whether or not its callee had a frame of
-      // its own); the one whose callee is the template itself takes the limit error as the callee's value.
-      bool to_record = false;
-      exec->resume_active = false;
-      while (exec->pending_top) {
-        const GLTANG_PendingObject * record = gltang_object(exec->pending_top);
-        if (record->frame < stopped->call_frame) {
-          to_record = record->callee_frame == stopped->call_frame;
-          break;
-        }
-        gltang_vm_pending_pop(exec);
-      }
+      // The records of the calls made in the frames just gone went with them. One now on top waits for this
+      // call's value (a host callback asked for the template): it takes the limit error as the callee's value.
+      gltang_vm_continuation_reset(exec);
+      const bool to_record = gltang_vm_frame_is_record(stack, grcore_stack_top(stack));
+      exec->deliver_frame = gltang_vm_continuation_callee_frame(exec);
       // The callee's half-built objects are released: whatever it had pinned
       // while it was stopped is let go, and the frames are gone.
       while (exec->temp_count > stopped->temp_base) {
@@ -1404,7 +1405,7 @@ unwound:
         : gltang_vm_make_limit_error(exec);
       gltang_vm_activation_free(exec, stopped);
       if (value != GLTANG_V_UNWIND) {
-        frame = grcore_stack_top(stack);
+        frame = gltang_vm_guest_top(stack);
         LOAD_FRAME();
         if (to_record) {
           if (pending_step(exec, context, value, true)) {
@@ -1432,8 +1433,12 @@ unwound:
   // above its record go, and the native that opened it takes the unwind back to
   // the run that called it.
   const bool nested = exec->run_base_frames != 0;
-  // The guest calls host callbacks asked for that this run opened go with its frames.
-  gltang_vm_pending_drop_to(exec, nested ? exec->run_base_pending : 0u);
+  // A guest call asked for or being delivered goes too; the records this run opened are frames, and go
+  // with the frames (a nested run leaves `deliver_frame` to the run that called it, nested.c).
+  gltang_vm_continuation_reset(exec);
+  if (!nested) {
+    exec->deliver_frame = 0;
+  }
   while (exec->act != exec->run_base_act) {
     GLTANG_Activation * open = exec->act;
     gltang_vm_activation_leave(exec, open);
